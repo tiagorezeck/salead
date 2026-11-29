@@ -272,7 +272,8 @@ export const executeDriveRequest = async (
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const reqTimeoutMs = Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : 15000;
+    const timeoutId = setTimeout(() => controller.abort(), reqTimeoutMs);
     proxyRes = await fetch("/api/drive-proxy", {
       method: "POST",
       headers: {
@@ -795,13 +796,14 @@ export const fetchPublicLpFromDrive = async (
   let gasConfirmedNotFound = false;
 
   try {
-    const useNoCache = options.nocache !== false;
+    const useNoCache = options.nocache === true;
     const res = await executeDriveRequest({
       targetUrl: cleanUrl,
       action: "GET_PUBLIC_LP",
       id: idOrSlug,
       slug: idOrSlug,
       lpId: idOrSlug,
+      timeoutMs: options.directSheets ? 7500 : 3200,
       ...(options.directSheets ? { source: "sheets" } : {}),
       ...(useNoCache ? { nocache: "1" } : {}),
     });
@@ -815,6 +817,12 @@ export const fetchPublicLpFromDrive = async (
 
     const bestFromRes = extractBestFromPayload(res);
     if (bestFromRes) {
+      if (res?.survey && typeof res.survey === "object") {
+        (bestFromRes as any)._embeddedSurvey = res.survey;
+      }
+      if (res?.company && typeof res.company === "object") {
+        (bestFromRes as any)._embeddedCompany = res.company;
+      }
       return bestFromRes;
     }
 
@@ -833,7 +841,7 @@ export const fetchPublicLpFromDrive = async (
 
   if (!gotLegacyDump && !gasConfirmedNotFound) {
     try {
-      const db: any = await fetchFromGoogleDrive(cleanUrl, options.nocache !== false);
+      const db: any = await fetchFromGoogleDrive(cleanUrl, options.nocache === true);
       const fromCachedDb = extractBestFromPayload(db);
       if (fromCachedDb) return fromCachedDb;
     } catch {}

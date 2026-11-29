@@ -14,7 +14,7 @@ import {
 import { useData } from "@/hooks/use-data";
 import { getEffectiveEnabledRolesForPipeline } from "@/lib/lead-rules";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, formatPipelineDisplayName } from "@/lib/utils";
 
 interface PipelineManagerModalProps {
   isOpen: boolean;
@@ -290,7 +290,7 @@ export function PipelineManagerModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="relative w-full max-w-4xl max-h-[90vh] bg-card border border-border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="relative w-full max-w-6xl max-h-[92vh] bg-card border border-border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Cabeçalho */}
         <div className="flex items-center justify-between p-5 border-b border-border bg-muted/20">
           <div className="flex items-center gap-3">
@@ -327,7 +327,7 @@ export function PipelineManagerModal({
             )}
           >
             <Settings2 className="h-3.5 w-3.5" />
-            Etapas & SLAs ({currentPipeline?.name})
+            Etapas & SLAs ({formatPipelineDisplayName(currentPipeline?.name, currentPipeline?.functionRole)})
           </button>
 
           <button
@@ -372,7 +372,7 @@ export function PipelineManagerModal({
                     className="px-3 py-1.5 bg-background border border-border rounded-lg text-xs font-bold text-foreground focus:ring-2 focus:ring-primary/20"
                   >
                     {pipelines.map(p => (
-                      <option key={p.id} value={p.id}>{p.name} ({p.functionRole || "Comercial"})</option>
+                      <option key={p.id} value={p.id}>{formatPipelineDisplayName(p.name, p.functionRole)}</option>
                     ))}
                   </select>
                 </div>
@@ -729,7 +729,7 @@ export function PipelineManagerModal({
               )}
 
               {/* Grid dos Pipelines */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                 {pipelines.map(pipe => {
                   const pipeLeads = leads.filter(l => (l.pipelineId || 'prospection') === pipe.id);
                   const isSelected = pipe.id === selectedPipeId;
@@ -745,12 +745,31 @@ export function PipelineManagerModal({
                       <div>
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="h-2.5 w-2.5 rounded-full bg-primary" />
-                            <h4 className="font-bold text-sm text-foreground">{pipe.name}</h4>
+                            <span className={cn("h-2.5 w-2.5 rounded-full", pipe.active !== false ? "bg-emerald-500" : "bg-muted-foreground")} />
+                            <h4 className="font-bold text-sm text-foreground">{formatPipelineDisplayName(pipe.name, pipe.functionRole)}</h4>
                           </div>
-                          <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-                            {pipe.functionRole || "Vendas"}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const nextActive = pipe.active === false ? true : false;
+                                await updatePipeline(pipe.id, { active: nextActive });
+                                toast.success(nextActive ? `Pipeline "${pipe.name}" ativado.` : `Pipeline "${pipe.name}" desativado.`);
+                              }}
+                              className={cn(
+                                "px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer border",
+                                pipe.active !== false
+                                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                                  : "bg-muted text-muted-foreground border-border opacity-70"
+                              )}
+                              title={pipe.active !== false ? "Clique para desativar esta pipeline" : "Clique para ativar esta pipeline"}
+                            >
+                              {pipe.active !== false ? "Habilitado (On)" : "Desabilitado (Off)"}
+                            </button>
+                            <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/25">
+                              {pipe.functionRole || "Vendas"}
+                            </span>
+                          </div>
                         </div>
                         {pipe.description && (
                           <p className="text-[11px] text-muted-foreground mt-1 line-clamp-2">
@@ -863,7 +882,7 @@ export function PipelineManagerModal({
                   >
                     {pipelines.map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({leads.filter(l => (l.pipelineId || 'prospection') === p.id).length} leads)
+                        {formatPipelineDisplayName(p.name, p.functionRole)} ({leads.filter(l => (l.pipelineId || 'prospection') === p.id).length} leads)
                       </option>
                     ))}
                   </select>

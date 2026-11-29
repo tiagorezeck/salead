@@ -29,3 +29,20 @@ export function formatPhone(value: string) {
   // Formato (xx) xxxxx-xxxx
   return cleanDigits.replace(/(\d{2})(\d{5})(\d{4})/, "($1) $2-$3");
 }
+
+export function formatPipelineDisplayName(name?: string, functionRole?: string): string {
+  if (!name) return "Pipeline";
+  const upperName = name.toUpperCase();
+  const upperRole = (functionRole || "").toUpperCase();
+
+  if (upperName.includes("CUSTOMER SUCCESS") || upperName.includes("CS") || upperRole.includes("CS")) {
+    return "CS - Jornada do Cliente";
+  }
+  if (upperName.includes("CUSTOMER EXPERIENCE") || upperName.includes("CX") || upperRole.includes("CX")) {
+    return "CX - Experiência do Cliente";
+  }
+
+  // Remove trailing parenthetical role names like (Marketing), (LDR), (SDR), etc.
+  let cleaned = name.replace(/\s*\([^)]*\)/g, "").trim();
+  return cleaned || name;
+}

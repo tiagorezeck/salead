@@ -563,7 +563,7 @@ export async function fetchCloudDbFromGasServer(force = false): Promise<any | nu
       urlObj.searchParams.set("action", "get");
       urlObj.searchParams.set("t", String(Date.now()));
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      const timeout = setTimeout(() => controller.abort(), force ? 7000 : 3500);
       const res = await fetch(urlObj.toString(), { method: "GET", redirect: "follow", signal: controller.signal });
       clearTimeout(timeout);
       const text = await res.text();
@@ -690,6 +690,11 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
 
     const uniquePages = Array.from(new Set(Array.from(pageMap.values())));
     writeStoredLandingPages(uniquePages);
+    uniquePages.forEach((p) => {
+      if (p?.id) previewPagesStore.set(p.id, p);
+      if (p?.slug) previewPagesStore.set(p.slug, p);
+      if (p?.previewToken) previewPagesStore.set(p.previewToken, p);
+    });
     updatedPagesCount = uniquePages.length;
   }
 
@@ -769,21 +774,134 @@ export async function forwardSurveyResponseToGoogleSheetsServer(responsePayload:
   }
 }
 
-// In-memory preview pages store for cross-device & cross-tab real-time sync
+// In-memory preview pages store & survey cache for zero-latency SWR public reads
 const previewPagesStore = new Map<string, any>();
+const publicLpSurveyCache = new Map<string, any>();
+const publicLpRevalidateInflight = new Map<string, Promise<any | null>>();
 let lastSavedPreviewPage: any = null;
 
-// Unified resolver: busca na memória, disco e nuvem comparando completude + timestamps reais
-export async function findLandingPageAnywhere(tokenOrId: string, options?: { bypassCache?: boolean }): Promise<any | null> {
+function cachePageEverywhereServer(winner: any, linkedSurvey?: any) {
+  if (!winner || (!winner.id && !winner.slug)) return;
+  const stamped = { ...winner, _serverFetchedAt: Date.now() };
+  if (stamped.id) previewPagesStore.set(stamped.id, stamped);
+  if (stamped.slug) {
+    previewPagesStore.set(stamped.slug, stamped);
+    previewPagesStore.set(normalizeSlugServer(stamped.slug), stamped);
+  }
+  if (stamped.previewToken) previewPagesStore.set(stamped.previewToken, stamped);
+  if (linkedSurvey && stamped.surveyId) {
+    publicLpSurveyCache.set(String(stamped.surveyId), linkedSurvey);
+  }
+  try {
+    const diskList = readStoredLandingPages();
+    const updated = [
+      stamped,
+      ...diskList.filter((p) => p && p.id !== stamped.id && (!stamped.slug || p.slug !== stamped.slug)),
+    ];
+    writeStoredLandingPages(updated);
+  } catch {}
+}
+
+function resolveLinkedSurveyServer(lp: any): any | null {
+  const srvId = lp?.surveyId || lp?.config?.surveyId;
+  if (!srvId) return null;
+  if (publicLpSurveyCache.has(String(srvId))) {
+    return publicLpSurveyCache.get(String(srvId));
+  }
+  const storedSurveys = readStoredSurveys();
+  return storedSurveys.find((s) => s.id === srvId || s.slug === srvId) || null;
+}
+
+async function fetchSinglePublicLpFromGasServer(
+  rawId: string,
+  options: { forceNoCache?: boolean; timeoutMs?: number } = {}
+): Promise<{ page: any; survey: any | null } | null> {
+  const webappUrl = getDriveWebAppUrlServer();
+  if (!webappUrl || !rawId) return null;
+
+  const normId = rawId.trim().toLowerCase();
+  const slugId = normalizeSlugServer(rawId);
+  const matchesTarget = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
+
+  try {
+    const urlObj = new URL(webappUrl);
+    urlObj.searchParams.set("action", "GET_PUBLIC_LP");
+    urlObj.searchParams.set("id", rawId);
+    urlObj.searchParams.set("slug", rawId);
+    urlObj.searchParams.set("lpId", rawId);
+    if (options.forceNoCache) {
+      urlObj.searchParams.set("nocache", "1");
+    }
+    urlObj.searchParams.set("t", Date.now().toString());
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 2600);
+    const gasRes = await fetch(urlObj.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    const text = await gasRes.text();
+    if (!text || text.trim().startsWith("<")) return null;
+
+    const parsed = JSON.parse(text);
+    const rawPool: any[] = [];
+    for (const item of [
+      parsed?.landingPage,
+      parsed?.lp,
+      parsed?.page,
+      parsed?.activePreviewPage,
+      parsed?.data?.landingPage,
+      parsed?.data?.activePreviewPage,
+    ]) {
+      if (item && typeof item === "object") rawPool.push(item);
+    }
+    for (const arr of [
+      parsed?.landingPages,
+      parsed?.landing_pages,
+      parsed?.data?.landingPages,
+      parsed?.data?.landing_pages,
+    ]) {
+      if (Array.isArray(arr)) rawPool.push(...arr);
+    }
+    const matchedCloudList = rawPool.filter(matchesTarget);
+    if (matchedCloudList.length === 0) return null;
+
+    const winner = pickBestNormalizedLpServer(matchedCloudList);
+    if (!winner) return null;
+
+    const linkedSurvey = parsed?.survey || resolveLinkedSurveyServer(winner);
+    cachePageEverywhereServer(winner, linkedSurvey);
+    return { page: winner, survey: linkedSurvey };
+  } catch {
+    return null;
+  }
+}
+
+function revalidatePublicLpInBackground(rawId: string) {
+  const key = normalizeSlugServer(rawId) || rawId.toLowerCase();
+  if (publicLpRevalidateInflight.has(key)) return;
+  const task = fetchSinglePublicLpFromGasServer(rawId, { forceNoCache: false, timeoutMs: 6500 })
+    .then((res) => res?.page || null)
+    .catch(() => null)
+    .finally(() => {
+      publicLpRevalidateInflight.delete(key);
+    });
+  publicLpRevalidateInflight.set(key, task);
+}
+
+// Unified resolver: busca na memória, disco e nuvem com Stale-While-Revalidate (SWR < 50ms)
+export async function findLandingPageAnywhere(tokenOrId: string, options?: { bypassCache?: boolean; forceSheets?: boolean }): Promise<any | null> {
   if (!tokenOrId) return null;
   const rawId = tokenOrId.trim();
   const normId = rawId.toLowerCase();
   const slugId = normalizeSlugServer(rawId);
   const bypassCache = Boolean(options?.bypassCache);
+  const forceSheets = Boolean(options?.forceSheets);
 
   const matches = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
 
-  // 1. Memória ultra-rápida (preview store)
+  // 1. Memória ultra-rápida + Disco persistente do servidor (< 5ms)
   const memMatches = Array.from(new Set(Array.from(previewPagesStore.values()))).filter(matches);
   const directMem =
     previewPagesStore.get(rawId) ||
@@ -792,19 +910,30 @@ export async function findLandingPageAnywhere(tokenOrId: string, options?: { byp
   if (directMem && matches(directMem) && !memMatches.includes(directMem)) {
     memMatches.push(directMem);
   }
-  const memPage = pickBestNormalizedLpServer(memMatches);
-
-  // Se foi salvo recentemente em RAM (< 15s) e completo, retorna instantaneamente (< 5ms)
-  if (!bypassCache && memPage && hasFullLpContentServer(memPage) && Date.now() - Number(memPage._previewSavedAt || 0) < 15000) {
-    return memPage;
-  }
-
-  // 2. Disco persistente do servidor
   const diskPages = readStoredLandingPages().filter(matches);
   const localCandidates = [...memMatches, ...diskPages];
+  const localWinner = pickBestNormalizedLpServer(localCandidates);
 
-  // 3. Fonte mestre em nuvem Google Apps Script
-  const cloudDb = await fetchCloudDbFromGasServer(bypassCache).catch(() => null);
+  // SWR: Se já temos versão completa em RAM/disco e não pediu força total da planilha, entrega imediato!
+  if (!forceSheets && localWinner && hasFullLpContentServer(localWinner)) {
+    const ageMs = Date.now() - Number(localWinner._serverFetchedAt || localWinner._previewSavedAt || 0);
+    if (bypassCache || ageMs > 15000) {
+      revalidatePublicLpInBackground(rawId);
+    }
+    return localWinner;
+  }
+
+  // 2. Cache Miss no servidor: busca rápida unitária no GAS (CacheService / Índice O(1) do Drive)
+  const gasSingle = await fetchSinglePublicLpFromGasServer(rawId, {
+    forceNoCache: forceSheets,
+    timeoutMs: 2600,
+  });
+  if (gasSingle?.page) {
+    return gasSingle.page;
+  }
+
+  // 3. Fallback DB nuvem (com cache curto em RAM do servidor)
+  const cloudDb = await fetchCloudDbFromGasServer(false).catch(() => null);
   const cloudMatched: any[] = [];
   if (cloudDb) {
     const deletedSet = new Set(Array.isArray(cloudDb.deletedLpIds) ? cloudDb.deletedLpIds.map(String) : []);
@@ -822,9 +951,7 @@ export async function findLandingPageAnywhere(tokenOrId: string, options?: { byp
 
   const winner = pickBestNormalizedLpServer([...localCandidates, ...cloudMatched]);
   if (winner) {
-    previewPagesStore.set(winner.id, winner);
-    if (winner.slug) previewPagesStore.set(winner.slug, winner);
-    if (winner.previewToken) previewPagesStore.set(winner.previewToken, winner);
+    cachePageEverywhereServer(winner);
     return winner;
   }
 
@@ -1178,7 +1305,7 @@ cometLpRouter.get("/api/pages/preview/:tokenOrId", async (req, res) => {
   return res.status(404).json({ error: "Preview page not found" });
 });
 
-// Public dedicated LP resolution endpoint
+// Public dedicated LP resolution endpoint (SWR: < 15ms warm, <= 2.6s cold via GAS CacheService)
 cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
   const { tokenOrId } = req.params;
   if (!tokenOrId) {
@@ -1189,83 +1316,61 @@ cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
   const normId = rawId.toLowerCase();
   const slugId = normalizeSlugServer(rawId);
   const bypassCache = req.query.nocache === "1" || req.query.nocache === "true";
+  const forceSheets = req.query.forceSheets === "1" || req.query.sync === "1";
   const matchesTarget = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
 
-  // 0. Memória recente (recém salva via Editor / Preview nos últimos 15s) retorna em < 5ms quando completa e sem nocache
+  // 0. Leitura imediata de Memória RAM + Disco do Servidor (< 15ms)
   const fastCandidates = Array.from(new Set(Array.from(previewPagesStore.values()))).filter(matchesTarget);
   const directFast = previewPagesStore.get(rawId) || previewPagesStore.get(normId) || previewPagesStore.get(slugId);
   if (directFast && matchesTarget(directFast) && !fastCandidates.includes(directFast)) {
     fastCandidates.push(directFast);
   }
-  const fastLocal = pickBestNormalizedLpServer(fastCandidates);
-  if (!bypassCache && fastLocal && hasFullLpContentServer(fastLocal) && Date.now() - Number(fastLocal._previewSavedAt || 0) < 15000) {
-    return res.json({ success: true, page: fastLocal, landingPage: fastLocal, source: "preview-memory" });
+  const diskMatched = readStoredLandingPages().filter(matchesTarget);
+  const localWinner = pickBestNormalizedLpServer([...fastCandidates, ...diskMatched]);
+
+  if (!forceSheets && localWinner && hasFullLpContentServer(localWinner)) {
+    const ageMs = Date.now() - Number(localWinner._serverFetchedAt || localWinner._previewSavedAt || 0);
+    if (bypassCache || ageMs > 15000) {
+      revalidatePublicLpInBackground(rawId);
+    }
+    return res.json({
+      success: true,
+      page: localWinner,
+      landingPage: localWinner,
+      survey: resolveLinkedSurveyServer(localWinner),
+      source: "server-cache",
+    });
   }
 
-  // 1. Consulta direta ao Google Apps Script (fonte mestre em nuvem) quando configurado
-  const webappUrl = getDriveWebAppUrlServer();
-  if (webappUrl) {
-    try {
-      const urlObj = new URL(webappUrl);
-      urlObj.searchParams.set("action", "GET_PUBLIC_LP");
-      urlObj.searchParams.set("id", rawId);
-      urlObj.searchParams.set("slug", rawId);
-      urlObj.searchParams.set("lpId", rawId);
-      urlObj.searchParams.set("nocache", "1");
-      urlObj.searchParams.set("t", Date.now().toString());
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
-      const gasRes = await fetch(urlObj.toString(), { method: "GET", redirect: "follow", signal: controller.signal });
-      clearTimeout(timeout);
-      const text = await gasRes.text();
-      if (text && !text.trim().startsWith("<")) {
-        const parsed = JSON.parse(text);
-        const rawPool: any[] = [];
-        for (const item of [
-          parsed?.landingPage,
-          parsed?.lp,
-          parsed?.page,
-          parsed?.activePreviewPage,
-          parsed?.data?.landingPage,
-          parsed?.data?.activePreviewPage,
-        ]) {
-          if (item && typeof item === "object") rawPool.push(item);
-        }
-        for (const arr of [
-          parsed?.landingPages,
-          parsed?.landing_pages,
-          parsed?.data?.landingPages,
-          parsed?.data?.landing_pages,
-        ]) {
-          if (Array.isArray(arr)) rawPool.push(...arr);
-        }
-        const matchedCloudList = rawPool.filter(matchesTarget);
-        const diskMatched = readStoredLandingPages().filter(matchesTarget);
-        const winner = pickBestNormalizedLpServer([
-          ...(fastLocal ? [fastLocal] : []),
-          ...diskMatched,
-          ...matchedCloudList,
-        ]);
-
-        if (winner && (winner.id || winner.slug || winner.hero || winner.externalUrl)) {
-          previewPagesStore.set(winner.id, winner);
-          if (winner.slug) previewPagesStore.set(winner.slug, winner);
-          if (winner.previewToken) previewPagesStore.set(winner.previewToken, winner);
-          return res.json({
-            success: true,
-            page: winner,
-            landingPage: winner,
-            survey: parsed?.survey || null,
-            source: matchedCloudList.length > 0 ? "google-cloud" : "preview-memory",
-          });
-        }
-      }
-    } catch {}
+  // 1. Cache Miss no servidor (ou forceSheets=1): consulta direta rápida ao Apps Script (com CacheService ativo!)
+  const gasResult = await fetchSinglePublicLpFromGasServer(rawId, {
+    forceNoCache: forceSheets,
+    timeoutMs: forceSheets ? 7500 : 2600,
+  });
+  if (gasResult?.page) {
+    const mergedWinner = pickBestNormalizedLpServer([
+      ...(localWinner ? [localWinner] : []),
+      gasResult.page,
+    ]);
+    return res.json({
+      success: true,
+      page: mergedWinner,
+      landingPage: mergedWinner,
+      survey: gasResult.survey || resolveLinkedSurveyServer(mergedWinner),
+      source: "google-cloud",
+    });
   }
 
-  const page = await findLandingPageAnywhere(rawId, { bypassCache });
+  // 2. Fallback final (DB em memória do servidor ou presets)
+  const page = await findLandingPageAnywhere(rawId, { bypassCache: false, forceSheets: false });
   if (page) {
-    return res.json({ success: true, page, landingPage: page });
+    return res.json({
+      success: true,
+      page,
+      landingPage: page,
+      survey: resolveLinkedSurveyServer(page),
+      source: "fallback-cache",
+    });
   }
 
   return res.status(404).json({ error: "Landing page not found" });

@@ -167,55 +167,31 @@ export async function fetchPageFromServerPreview(
   const cleanId = encodeURIComponent(tokenOrId.trim());
   const qs = options.bypassCache ? `?nocache=1&_ts=${Date.now()}` : "";
 
-  const fetchEndpoint = async (url: string): Promise<LandingPage | null> => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 9000);
-    try {
-      const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
-      clearTimeout(timeoutId);
-      if (res.ok) {
-        const data = await res.json();
-        const pageData = data?.page || data?.landingPage || (data?.id && (data?.hero || data?.title || data?.name) ? data : null);
-        if (pageData && !isCorruptedLeadRow(pageData) && (pageData.title || pageData.name || pageData.hero)) {
-          return normalizePage(pageData);
-        }
-      }
-    } catch {
-      clearTimeout(timeoutId);
-    }
-    return null;
-  };
-
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 2800);
   try {
-    const apiResults = await Promise.allSettled([
-      fetchEndpoint(`/api/public/lp/${cleanId}${qs}`),
-      fetchEndpoint(`/api/pages/preview/${cleanId}${qs}`),
-    ]);
-
-    const candidates: LandingPage[] = [];
-    for (const r of apiResults) {
-      if (r.status === "fulfilled" && r.value) {
-        candidates.push(r.value);
+    const res = await fetch(`/api/public/lp/${cleanId}${qs}`, {
+      signal: controller.signal,
+      cache: options.bypassCache ? "no-store" : "default",
+    });
+    clearTimeout(timeoutId);
+    if (res.ok) {
+      const data = await res.json();
+      const pageData =
+        data?.page ||
+        data?.landingPage ||
+        (data?.id && (data?.hero || data?.title || data?.name) ? data : null);
+      if (pageData && !isCorruptedLeadRow(pageData) && (pageData.title || pageData.name || pageData.hero)) {
+        const normalized = normalizePage(pageData) as any;
+        if (data?.survey && typeof data.survey === "object") {
+          normalized._embeddedSurvey = data.survey;
+        }
+        return normalized;
       }
     }
-
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => {
-        const aFull = (a.hero && (a.hero.headline || a.hero.ctaText || a.hero.model)) || (a as any).externalUrl ? 1 : 0;
-        const bFull = (b.hero && (b.hero.headline || b.hero.ctaText || b.hero.model)) || (b as any).externalUrl ? 1 : 0;
-        if (aFull !== bFull) return bFull - aFull;
-
-        const diff = getLpTs(b) - getLpTs(a);
-        if (diff !== 0) return diff;
-        const aModel = a.hero?.model || (a as any).heroModel || (a as any).hero_model || "split_image";
-        const bModel = b.hero?.model || (b as any).heroModel || (b as any).hero_model || "split_image";
-        if (bModel !== "split_image" && aModel === "split_image") return 1;
-        if (aModel !== "split_image" && bModel === "split_image") return -1;
-        return 0;
-      });
-      return candidates[0];
-    }
-  } catch {}
+  } catch {
+    clearTimeout(timeoutId);
+  }
 
   return null;
 }

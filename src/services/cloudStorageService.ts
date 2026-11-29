@@ -1330,16 +1330,18 @@ class CloudStorageService {
     if (existingPromise) return existingPromise;
 
     const run = (async (): Promise<LandingPage | null> => {
-      await initializeSharedDriveConfig().catch(() => {});
-
       const fetchServerApi = async (): Promise<LandingPage | null> => {
         if (typeof window === "undefined") return null;
         try {
           const controller = new AbortController();
-          const t = setTimeout(() => controller.abort(), 9000);
-          const qs = options.bypassCache ? `?nocache=1&t=${Date.now()}` : `?t=${Date.now()}`;
+          const t = setTimeout(() => controller.abort(), options.preferSheets ? 7500 : 2800);
+          const qs = options.preferSheets
+            ? `?forceSheets=1&t=${Date.now()}`
+            : options.bypassCache
+              ? `?nocache=1&t=${Date.now()}`
+              : "";
           const res = await fetch(`/api/public/lp/${encodeURIComponent(idOrSlug)}${qs}`, {
-            cache: "no-store",
+            cache: options.bypassCache || options.preferSheets ? "no-store" : "default",
             signal: controller.signal,
           });
           clearTimeout(t);
@@ -1353,6 +1355,7 @@ class CloudStorageService {
                 heroModel: m,
                 hero_model: m,
                 hero: found.hero ? { ...found.hero, model: m } : { model: m },
+                ...(json?.survey ? { _embeddedSurvey: json.survey } : {}),
               };
             }
           }
@@ -1360,12 +1363,55 @@ class CloudStorageService {
         return null;
       };
 
-      // Executa consulta Drive/Sheets e /api/public/lp em paralelo (sempre nocache=1 em links públicos)
-      const [driveSettled, apiSettled] = await Promise.allSettled([
-        fetchPublicLpFromDrive(idOrSlug, {
+      const fetchDirectDrive = async (): Promise<LandingPage | null> => {
+        await initializeSharedDriveConfig().catch(() => {});
+        return fetchPublicLpFromDrive(idOrSlug, {
           directSheets: options.preferSheets === true,
-          nocache: true,
-        }),
+          nocache: options.preferSheets === true,
+        });
+      };
+
+      const mergeAndStore = (winner: LandingPage | null): LandingPage | null => {
+        if (!winner) return fromRam || null;
+        const ramFull = hasFullLpContentCloud(fromRam) ? 1 : 0;
+        const chosenFull = hasFullLpContentCloud(winner) ? 1 : 0;
+        const ramTime = getLpTimestampMs(fromRam);
+        const chosenTime = getLpTimestampMs(winner);
+        const ramModel = (fromRam as any)?.hero?.model || (fromRam as any)?.heroModel || "split_image";
+        const chosenModel = (winner as any).hero?.model || (winner as any).heroModel || "split_image";
+
+        if (
+          !fromRam ||
+          chosenFull > ramFull ||
+          (chosenFull === ramFull &&
+            (!this.status.loadedFromCloud ||
+              chosenTime > ramTime ||
+              (chosenTime === ramTime && (chosenModel !== "split_image" || ramModel === chosenModel))))
+        ) {
+          this.db.landingPages = [
+            winner,
+            ...this.db.landingPages.filter((p) => p.id !== winner.id),
+          ];
+          this.emit(false);
+          return winner;
+        }
+        return fromRam;
+      };
+
+      // Caminho ultra-rápido: se /api/public/lp responder completo (< 50ms warm, < 2.6s cold), retorna imediatamente!
+      if (!options.preferSheets) {
+        const apiLp = await fetchServerApi();
+        if (apiLp && hasFullLpContentCloud(apiLp)) {
+          return mergeAndStore(apiLp);
+        }
+        // Só consulta Drive direto no navegador se o servidor falhou ou retornou incompleto
+        const driveLp = await fetchDirectDrive().catch(() => null);
+        return mergeAndStore(driveLp || apiLp);
+      }
+
+      // Modo explicitamente forceSheets (admin/refresh): corre ambos e pega o mais completo/novo
+      const [driveSettled, apiSettled] = await Promise.allSettled([
+        fetchDirectDrive(),
         fetchServerApi(),
       ]);
 
@@ -1392,33 +1438,7 @@ class CloudStorageService {
         chosen = cloudLp || apiLp;
       }
 
-      if (chosen) {
-        const ramFull = hasFullLpContentCloud(fromRam) ? 1 : 0;
-        const chosenFull = hasFullLpContentCloud(chosen) ? 1 : 0;
-        const ramTime = getLpTimestampMs(fromRam);
-        const chosenTime = getLpTimestampMs(chosen);
-        const ramModel = (fromRam as any)?.hero?.model || (fromRam as any)?.heroModel || "split_image";
-        const chosenModel = (chosen as any).hero?.model || (chosen as any).heroModel || "split_image";
-
-        if (
-          !fromRam ||
-          chosenFull > ramFull ||
-          (chosenFull === ramFull &&
-            (!this.status.loadedFromCloud ||
-              chosenTime > ramTime ||
-              (chosenTime === ramTime && (chosenModel !== "split_image" || ramModel === chosenModel))))
-        ) {
-          this.db.landingPages = [
-            chosen,
-            ...this.db.landingPages.filter((p) => p.id !== chosen!.id),
-          ];
-          this.emit(false);
-          return chosen;
-        }
-        return fromRam;
-      }
-
-      return fromRam || null;
+      return mergeAndStore(chosen);
     })().finally(() => {
       this.publicLpInflight.delete(inflightKey);
     });

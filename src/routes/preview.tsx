@@ -195,22 +195,37 @@ export function PreviewPage() {
       };
 
       try {
-        await Promise.race([
+        await new Promise<void>((resolveFast) => {
+          let settled = false;
+          const finish = () => {
+            if (!settled) {
+              settled = true;
+              resolveFast();
+            }
+          };
+          const deadline = setTimeout(finish, 2800);
+
+          const onCandidate = (cand: any) => {
+            acceptIfNewer(cand);
+            if (bestFound && hasFullLpContentPreview(bestFound)) {
+              clearTimeout(deadline);
+              finish();
+            }
+          };
+
           Promise.allSettled([
-            fetchPageFromServerPreview(targetId, { bypassCache: true })
-              .then((srv) => {
-                acceptIfNewer(srv);
-              })
+            fetchPageFromServerPreview(targetId, { bypassCache: false })
+              .then((srv) => onCandidate(srv))
               .catch(() => {}),
             cloudStore
-              .fetchPublicLP(targetId, { preferSheets: !ramComplete, bypassCache: true })
-              .then((cld) => {
-                acceptIfNewer(cld);
-              })
+              .fetchPublicLP(targetId, { preferSheets: false, bypassCache: false })
+              .then((cld) => onCandidate(cld))
               .catch(() => {}),
-          ]),
-          new Promise((resolve) => setTimeout(resolve, 9000)),
-        ]);
+          ]).finally(() => {
+            clearTimeout(deadline);
+            finish();
+          });
+        });
       } catch {}
 
       if (bestFound && hasFullLpContentPreview(bestFound) && isMounted) {
@@ -218,12 +233,12 @@ export function PreviewPage() {
         return;
       }
 
-      // PASSO 3: Bootstrap completo da nuvem se outro navegador acabou de abrir a aba e ainda não achou
-      if (!cloudStore.getStatus().loadedFromCloud) {
+      // PASSO 3: Bootstrap de reserva com limite rápido de 2.4s
+      if (!bestFound && !cloudStore.getStatus().loadedFromCloud) {
         try {
           const booted: any = await Promise.race([
             cloudStore.bootstrap(),
-            new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+            new Promise((resolve) => setTimeout(() => resolve(null), 2400)),
           ]);
           const bootedMatch = booted
             ? (booted.activePreviewPage && findMatchingPage([booted.activePreviewPage], targetId)) ||
@@ -277,8 +292,8 @@ export function PreviewPage() {
       if (cloudStore.getStatus().pendingWrite) return;
       try {
         const [srvRes, cldRes] = await Promise.allSettled([
-          fetchPageFromServerPreview(targetId, { bypassCache: true }),
-          cloudStore.fetchPublicLP(targetId, { bypassCache: true }),
+          fetchPageFromServerPreview(targetId, { bypassCache: false }),
+          cloudStore.fetchPublicLP(targetId, { bypassCache: false }),
         ]);
         const candidates = [
           srvRes.status === "fulfilled" ? srvRes.value : null,
@@ -307,7 +322,7 @@ export function PreviewPage() {
       } catch {}
     };
 
-    const pollTimer = typeof window !== "undefined" ? window.setInterval(pollLatestUpdates, 12000) : null;
+    const pollTimer = typeof window !== "undefined" ? window.setInterval(pollLatestUpdates, 30000) : null;
     const handleVisibilityOrFocus = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         pollLatestUpdates();

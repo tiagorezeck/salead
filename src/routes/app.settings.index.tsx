@@ -909,18 +909,40 @@ function SettingsIndexPage() {
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <span className="font-display font-bold text-sm text-foreground block">{pipe.name}</span>
+                      <div className="flex items-center gap-2">
+                        <span className={cn("h-2.5 w-2.5 rounded-full", pipe.active !== false ? "bg-emerald-500" : "bg-muted-foreground")} />
+                        <span className="font-display font-bold text-sm text-foreground block">{pipe.name}</span>
+                      </div>
                       <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
                         {pipe.stages.length} etapas · Cargo principal: {pipe.functionRole || "Comercial"}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveModal("pipelines")}
-                      className="px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      Editar Etapas
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextActive = pipe.active === false ? true : false;
+                          await updatePipeline(pipe.id, { active: nextActive });
+                          toast.success(nextActive ? `Pipeline "${pipe.name}" ativado.` : `Pipeline "${pipe.name}" desativado.`);
+                        }}
+                        className={cn(
+                          "px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer border",
+                          pipe.active !== false
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                            : "bg-muted text-muted-foreground border-border opacity-70"
+                        )}
+                        title={pipe.active !== false ? "Clique para desativar esta pipeline" : "Clique para ativar esta pipeline"}
+                      >
+                        {pipe.active !== false ? "Habilitado (On)" : "Desabilitado (Off)"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal("pipelines")}
+                        className="px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        Editar Etapas
+                      </button>
+                    </div>
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-border/70">

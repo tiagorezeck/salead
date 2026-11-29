@@ -6,7 +6,7 @@ import {
   ArrowDownToLine, GitFork, Globe
 } from "lucide-react";
 import { useState, useMemo, useEffect } from "react";
-import { cn, formatCurrency } from "@/lib/utils";
+import { cn, formatCurrency, formatPipelineDisplayName } from "@/lib/utils";
 import { LeadDrawer } from "@/components/crm/lead-drawer";
 import { NewLeadModal } from "@/components/crm/new-lead-modal";
 import { KanbanCard } from "@/components/crm/kanban-card";
@@ -329,13 +329,13 @@ function CRMPage() {
               <select 
                 value={activePipelineId}
                 onChange={(e) => setActivePipelineId(e.target.value)}
-                className="pl-9 pr-10 py-2.5 bg-primary/5 border border-primary/20 rounded-xl text-xs font-black uppercase tracking-widest appearance-none focus:outline-none hover:bg-primary/10 transition-all cursor-pointer shadow-sm"
+                className="pl-9 pr-10 py-2.5 bg-primary/5 border border-primary/20 rounded-xl text-xs font-black uppercase tracking-widest appearance-none focus:outline-none hover:bg-primary/10 transition-all cursor-pointer shadow-sm w-36 sm:w-40 truncate"
                 disabled={visiblePipelines.length === 0}
               >
                 <option value="all">Todos os Funis</option>
                 {visiblePipelines.map(p => (
                   <option key={p.id} value={p.id}>
-                    {p.name} {p.functionRole ? `(${p.functionRole})` : ''}
+                    {formatPipelineDisplayName(p.name, p.functionRole)}
                   </option>
                 ))}
               </select>
@@ -419,7 +419,7 @@ function CRMPage() {
           </button>
 
           <button onClick={() => setShowNewLeadModal(true)} className="bg-primary text-primary-foreground h-10 px-5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-elegant hover:scale-105 transition-transform shrink-0 cursor-pointer">
-            <Plus className="h-4 w-4" /> NOVO REGISTRO
+            <Plus className="h-4 w-4" /> NOVO
           </button>
         </div>
       </div>

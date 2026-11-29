@@ -173,71 +173,6 @@ function PublicLPPage() {
 
       const normId = normalizeSlug(id);
 
-      // =====================================================================
-      // PASSO 0: FAST-PATH INSTANTÂNEO (SESSIONSTORAGE CACHE & PRESETS)
-      // Custo 0ms - Elimina o tempo de espera de rede de 5-8 segundos
-      // =====================================================================
-      if (typeof window !== "undefined") {
-        try {
-          const cachedStr = sessionStorage.getItem(`lp_cache_${id}`) || sessionStorage.getItem(`lp_cache_${normId}`);
-          if (cachedStr) {
-            const cachedLp = JSON.parse(cachedStr);
-            if (cachedLp && hasFullLpContent(cachedLp)) {
-              if (isMounted) {
-                setLp(cachedLp);
-                setLoading(false);
-                // Executa registro de visita e rastreamento em segundo plano sem bloquear o render
-                setTimeout(() => {
-                  if (typeof recordVisitForLP === "function") recordVisitForLP(cachedLp).catch(() => {});
-                }, 10);
-              }
-              return;
-            }
-          }
-        } catch {}
-
-        // Verificação instantânea em Presets e Templates AI
-        const numIdx = parseInt(id, 10);
-        if (!isNaN(numIdx) && numIdx > 0 && numIdx <= PRESET_TEMPLATES.length) {
-          const presetByIndex = PRESET_TEMPLATES[numIdx - 1];
-          if (presetByIndex && isMounted) {
-            setLp(presetByIndex);
-            setLoading(false);
-            try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(presetByIndex)); } catch {}
-            setTimeout(() => recordVisitForLP(presetByIndex).catch(() => {}), 10);
-            return;
-          }
-        }
-
-        const presetMatch = PRESET_TEMPLATES.find((p) => p.id === id || p.slug === id || normalizeSlug(p.id) === normId);
-        if (presetMatch && isMounted) {
-          setLp(presetMatch);
-          setLoading(false);
-          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(presetMatch)); } catch {}
-          setTimeout(() => recordVisitForLP(presetMatch).catch(() => {}), 10);
-          return;
-        }
-
-        const aiTemplates = getInitialAILandingPages();
-        const aiMatch = aiTemplates.find((p) => p.id === id || p.slug === id || normalizeSlug(p.id) === normId);
-        if (aiMatch && isMounted) {
-          setLp(aiMatch);
-          setLoading(false);
-          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(aiMatch)); } catch {}
-          setTimeout(() => recordVisitForLP(aiMatch).catch(() => {}), 10);
-          return;
-        }
-      }
-
-      const deletedIds = new Set(getDeletedLandingPageIds());
-      if (deletedIds.has(id)) {
-        if (isMounted) {
-          setLp(null);
-          setLoading(false);
-        }
-        return;
-      }
-
       const recordVisitForLP = async (targetLp: any) => {
         if (visitTracked.current || !targetLp) return;
         visitTracked.current = true;
@@ -250,14 +185,14 @@ function PublicLPPage() {
         if (isMounted) {
           setLp((prev: any) => {
             const base = prev || targetLp;
-            const leads = Number(base.leads || base.leads_count) || 0;
-            const updatedVisits = Math.max(newVisits, leads);
+            const leadsCount = Number(base.leads || base.leads_count) || 0;
+            const updatedVisits = Math.max(newVisits, leadsCount);
             return {
               ...base,
               visits: updatedVisits,
               viewsCount: updatedVisits,
               views_count: updatedVisits,
-              conv: updatedVisits > 0 ? Math.min(100, Math.round((leads / updatedVisits) * 100)) : 0
+              conv: updatedVisits > 0 ? Math.min(100, Math.round((leadsCount / updatedVisits) * 100)) : 0
             };
           });
         }
@@ -337,6 +272,80 @@ function PublicLPPage() {
         } catch {}
       };
 
+      // =====================================================================
+      // PASSO 0: FAST-PATH INSTANTÂNEO (SESSIONSTORAGE SWR & PRESETS)
+      // Custo 0ms - Renderiza imediato e revalida silenciosamente em background
+      // =====================================================================
+      if (typeof window !== "undefined") {
+        try {
+          const cachedStr = sessionStorage.getItem(`lp_cache_${id}`) || sessionStorage.getItem(`lp_cache_${normId}`);
+          if (cachedStr) {
+            const cachedLp = JSON.parse(cachedStr);
+            if (cachedLp && hasFullLpContent(cachedLp)) {
+              if (isMounted) {
+                setLp(cachedLp);
+                setLoading(false);
+                setTimeout(() => {
+                  recordVisitForLP(cachedLp).catch(() => {});
+                  cloudStore
+                    .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
+                    .then((freshLp) => {
+                      if (!freshLp || !isMounted || !hasFullLpContent(freshLp)) return;
+                      if (getLpTs(freshLp) > getLpTs(cachedLp)) {
+                        setLp(freshLp);
+                        try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(freshLp)); } catch {}
+                      }
+                    })
+                    .catch(() => {});
+                }, 25);
+              }
+              return;
+            }
+          }
+        } catch {}
+
+        // Verificação instantânea em Presets e Templates AI
+        const numIdx = parseInt(id, 10);
+        if (!isNaN(numIdx) && numIdx > 0 && numIdx <= PRESET_TEMPLATES.length) {
+          const presetByIndex = PRESET_TEMPLATES[numIdx - 1];
+          if (presetByIndex && isMounted) {
+            setLp(presetByIndex);
+            setLoading(false);
+            try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(presetByIndex)); } catch {}
+            setTimeout(() => recordVisitForLP(presetByIndex).catch(() => {}), 10);
+            return;
+          }
+        }
+
+        const presetMatch = PRESET_TEMPLATES.find((p) => p.id === id || p.slug === id || normalizeSlug(p.id) === normId);
+        if (presetMatch && isMounted) {
+          setLp(presetMatch);
+          setLoading(false);
+          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(presetMatch)); } catch {}
+          setTimeout(() => recordVisitForLP(presetMatch).catch(() => {}), 10);
+          return;
+        }
+
+        const aiTemplates = getInitialAILandingPages();
+        const aiMatch = aiTemplates.find((p) => p.id === id || p.slug === id || normalizeSlug(p.id) === normId);
+        if (aiMatch && isMounted) {
+          setLp(aiMatch);
+          setLoading(false);
+          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(aiMatch)); } catch {}
+          setTimeout(() => recordVisitForLP(aiMatch).catch(() => {}), 10);
+          return;
+        }
+      }
+
+      const deletedIds = new Set(getDeletedLandingPageIds());
+      if (deletedIds.has(id)) {
+        if (isMounted) {
+          setLp(null);
+          setLoading(false);
+        }
+        return;
+      }
+
       const matchesTarget = (p: any) => {
         if (!p) return false;
         if (deletedIds.has(p.id) || deletedIds.has(p.slug)) return false;
@@ -406,18 +415,37 @@ function PublicLPPage() {
         };
 
         try {
-          await Promise.race([
+          await new Promise<void>((resolveFast) => {
+            let settled = false;
+            const finish = () => {
+              if (!settled) {
+                settled = true;
+                resolveFast();
+              }
+            };
+            const deadline = setTimeout(finish, 2800);
+
+            const onCandidate = (cand: any) => {
+              applyRemoteIfNewer(cand);
+              if (bestPage && hasFullLpContent(bestPage)) {
+                clearTimeout(deadline);
+                finish();
+              }
+            };
+
             Promise.allSettled([
-              fetchPageFromServerPreview(id, { bypassCache: true })
-                .then((srvPage) => applyRemoteIfNewer(srvPage))
+              fetchPageFromServerPreview(id, { bypassCache: false })
+                .then((srvPage) => onCandidate(srvPage))
                 .catch(() => {}),
               cloudStore
-                .fetchPublicLP(id, { preferSheets: !ramIsComplete, bypassCache: true })
-                .then((cloudPage) => applyRemoteIfNewer(cloudPage))
+                .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
+                .then((cloudPage) => onCandidate(cloudPage))
                 .catch(() => {}),
-            ]),
-            new Promise((resolve) => setTimeout(resolve, 9000)),
-          ]);
+            ]).finally(() => {
+              clearTimeout(deadline);
+              finish();
+            });
+          });
         } catch (srvErr) {
           console.error("Step 2 (Cloud/Sheets Fetch) error:", srvErr);
         }
@@ -425,13 +453,13 @@ function PublicLPPage() {
         if (bestPage && hasFullLpContent(bestPage)) return;
 
         // =====================================================================
-        // PASSO 3: BOOTSTRAP COMPLETO DO GOOGLE SHEETS / DRIVE SE PASSO 2 NÃO ACHOU COMPLETO
+        // PASSO 3: BOOTSTRAP DE RESERVA DO GOOGLE SHEETS / DRIVE (LIMITE RÍGIDO 2.4s)
         // =====================================================================
-        if (!cloudStore.getStatus().loadedFromCloud || !bestPage || !hasFullLpContent(bestPage)) {
+        if (!bestPage && !cloudStore.getStatus().loadedFromCloud) {
           try {
             const booted: any = await Promise.race([
               cloudStore.bootstrap(),
-              new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+              new Promise((resolve) => setTimeout(() => resolve(null), 2400)),
             ]);
             const liveMatch = booted
               ? (booted.activePreviewPage && matchesTarget(booted.activePreviewPage) ? booted.activePreviewPage : null) ||
@@ -518,8 +546,8 @@ function PublicLPPage() {
       if (cloudStore.getStatus().pendingWrite) return;
       try {
         const [srvRes, cldRes] = await Promise.allSettled([
-          fetchPageFromServerPreview(id, { bypassCache: true }),
-          cloudStore.fetchPublicLP(id, { bypassCache: true }),
+          fetchPageFromServerPreview(id, { bypassCache: false }),
+          cloudStore.fetchPublicLP(id, { bypassCache: false }),
         ]);
         const candidates = [
           srvRes.status === "fulfilled" ? srvRes.value : null,
@@ -548,7 +576,7 @@ function PublicLPPage() {
       } catch {}
     };
 
-    const pollTimer = typeof window !== "undefined" ? window.setInterval(pollLatestUpdates, 12000) : null;
+    const pollTimer = typeof window !== "undefined" ? window.setInterval(pollLatestUpdates, 30000) : null;
     const handleVisibilityOrFocus = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         pollLatestUpdates();
@@ -611,6 +639,12 @@ function PublicLPPage() {
     const surveyId = lp?.surveyId || (lp as any)?.config?.surveyId || (lp as any)?.minSurveyId || (lp as any)?.survey_id;
     
     if (surveyId) {
+      // 0. Pesquisa já veio embutida no payload da LP (0ms, zero chamada extra!)
+      if ((lp as any)?._embeddedSurvey && typeof (lp as any)._embeddedSurvey === "object") {
+        setAssignedSurvey((lp as any)._embeddedSurvey);
+        return;
+      }
+
       // 1. Procura no array local primeiro
       const foundInLocal = surveys.find((s) => s.id === surveyId || s.slug === surveyId);
       if (foundInLocal) {

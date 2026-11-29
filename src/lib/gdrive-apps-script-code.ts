@@ -1,6 +1,6 @@
 // =========================================================================
-// GOOGLE APPS SCRIPT (Code.gs) - MOTOR SALEAD DATABASE NO GOOGLE DRIVE + SHEETS v3.2
-// Arquitetura Estilo Supabase / Firebase (Zero-LocalStorage, Cache em Chunks 65KB, Cache Individual de LPs, Lock Atômico)
+// GOOGLE APPS SCRIPT (Code.gs) - MOTOR SALEAD DATABASE NO GOOGLE DRIVE + SHEETS v3.3
+// Arquitetura Speed-Engine (Cache-First antes de DriveApp, Índice O(1) por Slug, IDs em ScriptProperties)
 // =========================================================================
 // Guia Rápido de Atualização / Publicação no Google Apps Script:
 // 1. Abra script.google.com e abra seu projeto atual do SALEAD.
@@ -10,15 +10,15 @@
 // 5. No lápis (Editar) > Versão: selecione "Nova versão" > Quem pode acessar: "Qualquer pessoa" > "Implantar".
 //    (Ou crie uma Nova Implantação tipo "App da Web" com acesso "Qualquer pessoa" e cole a URL /exec no sistema).
 //
-// O QUE HÁ DE NOVO NA VERSÃO 3.2 (FAST-SHEETS PARA LANDING PAGES + SAVE INDIVIDUAL):
-// ⚡ CacheService Individual de LPs + Chunks (65KB): Abertura de /lp/:id e /preview em < 300ms (sem timeout de 10s!).
-// 🚀 SAVE_LANDING_PAGE Atômico: Salva 1 LP direto na linha certa da aba Landing_Pages sem reescrever as 8 abas.
-// 📊 Separação Estrita de Leads_LandingPages: Impede mistura de leads como LPs na recuperação da planilha.
-// 🎯 GET_PUBLIC_LP Ultrarrápido: Retorna Modelo Hero, Tema, Cor e JSON idênticos em qualquer navegador/aba anônima.
+// O QUE HÁ DE NOVO NA VERSÃO 3.3 (SPEED-ENGINE PARA ABERTURA DE LP < 1.5s):
+// ⚡ CacheService antes do DriveApp: GET_PUBLIC_LP e GET_PUBLIC_SURVEY respondem em ~150ms sem listar pastas.
+// 🗂️ Índice O(1) por Slug (lp_index.json) + IDs em ScriptProperties: Zero varredura de arquivos no Drive.
+// 📦 Cache Chunked por LP (até 650KB) + TTL de 6 horas: Mesmo LPs grandes com imagens ficam em RAM do Google.
+// 🎯 Pesquisa vinculada embutida na resposta da LP: Elimina segunda viagem de rede.
 // =========================================================================
 
 export const SALEAD_GOOGLE_APPS_SCRIPT_CODE = `// =========================================================================
-// MOTOR UNIVERSAL SALEAD v3.2: CLOUD ENGINE + FAST-SHEETS + DRIVE
+// MOTOR UNIVERSAL SALEAD v3.3: SPEED-ENGINE + FAST-SHEETS + DRIVE
 // =========================================================================
 
 const ROOT_FOLDER_NAME = "SALEAD";
@@ -28,17 +28,21 @@ const MEDIA_FOLDER_NAME = "Midia";
 const SPREADSHEET_BASE_NAME = "APP_DATABASE_SHEETS";
 const DEFAULT_SPREADSHEET_ID = "1BsOiK5dC7acweEnFEauh8aDXgKI9vIt4C9OVSw7jMu4";
 const ROOT_FILE_NAME = "database_root.json";
+const LP_INDEX_FILE_NAME = "lp_index.json";
 
-// Cache em Chunks (seguro contra limite de 100KB do CacheService) & Cache Individual de LP
+// Cache em Chunks (seguro contra limite de 100KB do CacheService) & Cache Individual de LP/Pesquisa
 const CACHE_META_KEY = "SALEAD_DB_META_V3";
 const CACHE_CHUNK_PREFIX = "SALEAD_DB_C_V3_";
 const LP_CACHE_PREFIX = "SALEAD_LP_V3_";
+const SURVEY_CACHE_PREFIX = "SALEAD_SRV_V3_";
+const LP_INDEX_CACHE_KEY = "SALEAD_LP_INDEX_V3";
 const CHUNK_CHAR_SIZE = 65000;
 const MAX_CHUNKS = 45;
-const CACHE_TTL_SECONDS = 1800; // 30 minutos
+const CACHE_TTL_SECONDS = 1800; // 30 minutos para DB completo
+const LP_CACHE_TTL_SECONDS = 21600; // 6 horas (máximo permitido pelo CacheService) para LPs/Pesquisas
 
 // =========================================================================
-// DO GET (LEITURA ULTRA-RÁPIDA COM CACHE EM CHUNKS, LP/PESQUISA PÚBLICA, PING)
+// DO GET (LEITURA ULTRA-RÁPIDA CACHE-FIRST ANTES DE ACESSAR DRIVE/SHEETS)
 // =========================================================================
 function doGet(e) {
   try {
@@ -53,6 +57,51 @@ function doGet(e) {
         statusCode: 401,
         message: auth.error
       }, 401);
+    }
+
+    // 0.1 FAST-PATH ABSOLUTO (CACHE SERVICE ANTES DE TOCAR NO DRIVEAPP OU SHEETS)
+    if (action === "GET_PUBLIC_LP" || action === "GET_LP_BY_SLUG") {
+      var fastQueryKey = String(params.id || params.lpId || params.slug || params.token || params.title || "").trim();
+      var fastNoCache = (params.nocache === "true" || params.nocache === "1");
+      var fastSheets = (params.source === "sheets");
+      if (!fastNoCache && !fastSheets && fastQueryKey) {
+        var fastLpPayload = getLpFromCache(fastQueryKey);
+        if (fastLpPayload && fastLpPayload.landingPage) {
+          return jsonResponse({
+            status: "success",
+            source: "lp_cache",
+            landingPage: fastLpPayload.landingPage,
+            lp: fastLpPayload.landingPage,
+            page: fastLpPayload.landingPage,
+            survey: fastLpPayload.survey || null,
+            company: fastLpPayload.company || null
+          });
+        }
+      }
+    }
+
+    if (action === "GET_PUBLIC_SURVEY") {
+      var fastSurveyKey = String(params.id || params.surveyId || params.slug || params.title || "").trim();
+      var fastNoCacheSrv = (params.nocache === "true" || params.nocache === "1");
+      if (!fastNoCacheSrv && fastSurveyKey) {
+        var fastSrvPayload = getSurveyFromCache(fastSurveyKey);
+        if (fastSrvPayload && fastSrvPayload.survey) {
+          return jsonResponse({
+            status: "success",
+            source: "survey_cache",
+            survey: fastSrvPayload.survey,
+            company: fastSrvPayload.company || null
+          });
+        }
+      }
+    }
+
+    if (action === "get" && params.nocache !== "true" && params.nocache !== "1") {
+      var fastDbStr = getFromChunkedCache();
+      if (fastDbStr) {
+        return ContentService.createTextOutput(fastDbStr)
+          .setMimeType(ContentService.MimeType.JSON);
+      }
     }
 
     var folders = getSaleadFolders();
@@ -80,9 +129,9 @@ function doGet(e) {
         cacheEnabled: true,
         chunkedCacheEnabled: true,
         lockEnabled: true,
-        version: "3.2-FastSheets",
+        version: "3.3-SpeedEngine",
         timestamp: new Date().getTime(),
-        message: "Conexão ativa! Motor v3.2 Fast-Sheets + Cloud Engine pronto (" + ss.getName() + " em " + ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME + ")."
+        message: "Conexão ativa! Motor v3.3 Speed-Engine pronto (" + ss.getName() + " em " + ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME + ")."
       });
     }
 
@@ -131,36 +180,30 @@ function doGet(e) {
       });
     }
 
-    // 5. CONSULTA PÚBLICA DIRETA DE LANDING PAGE (CACHE INDIVIDUAL < 100MS -> DB -> SHEETS)
+    // 5. CONSULTA PÚBLICA DIRETA DE LANDING PAGE (CACHE -> ÍNDICE O(1) DRIVE -> DB -> SHEETS)
     if (action === "GET_PUBLIC_LP" || action === "GET_LP_BY_SLUG") {
       var queryKey = String(params.id || params.lpId || params.slug || params.token || params.title || "").trim();
       var forceNoCacheLp = (params.nocache === "true" || params.nocache === "1");
-      var forceSheetsDirect = (forceNoCacheLp || params.source === "sheets");
+      var forceSheetsDirect = (params.source === "sheets");
 
-      if (!forceNoCacheLp && queryKey) {
-        var fastLpPayload = getLpFromCache(queryKey);
-        if (fastLpPayload && fastLpPayload.landingPage) {
-          return jsonResponse({
-            status: "success",
-            source: "lp_cache",
-            landingPage: fastLpPayload.landingPage,
-            lp: fastLpPayload.landingPage,
-            page: fastLpPayload.landingPage,
-            survey: fastLpPayload.survey || null,
-            company: fastLpPayload.company || null
-          });
+      // Tenta primeiro leitura O(1) via arquivo individual no Drive usando índice por slug (zero abertura de planilha!)
+      var foundFromDriveFile = (!forceSheetsDirect && queryKey) ? readLpFileFromDrive(folder, queryKey, "") : null;
+      var dbPublic = null;
+      var foundFromDb = null;
+
+      if (!foundFromDriveFile || forceSheetsDirect || (foundFromDriveFile.surveyId && !getSurveyFromCache(foundFromDriveFile.surveyId))) {
+        dbPublic = readDatabaseRootObject(folder, forceNoCacheLp);
+        foundFromDb = findLandingPageInDb(dbPublic, queryKey);
+        if (!foundFromDriveFile && foundFromDb && foundFromDb.id) {
+          foundFromDriveFile = readLpFileFromDrive(folder, queryKey, foundFromDb.id);
         }
       }
 
-      var dbPublic = readDatabaseRootObject(folder, forceNoCacheLp);
-      var foundFromDb = findLandingPageInDb(dbPublic, queryKey);
-      var foundFromDriveFile = readLpFileFromDrive(folder, queryKey, (foundFromDb && foundFromDb.id) || "");
       var foundFromSheet = null;
-
       if (
         forceSheetsDirect ||
         (!foundFromDb && !foundFromDriveFile) ||
-        (foundFromDb && (!foundFromDb.hero || (!foundFromDb.hero.model && !foundFromDb.heroModel)))
+        (!foundFromDriveFile && foundFromDb && (!foundFromDb.hero || (!foundFromDb.hero.model && !foundFromDb.heroModel)))
       ) {
         var ssPublic = getOrCreateSpreadsheet(folder);
         var sheetLps = readLandingPagesFromSheet(ssPublic);
@@ -178,11 +221,23 @@ function doGet(e) {
       }
 
       var linkedSurvey = null;
-      if (foundLp.surveyId && dbPublic && Array.isArray(dbPublic.surveys)) {
-        linkedSurvey = findSurveyInDb(dbPublic, foundLp.surveyId);
+      if (foundLp.surveyId) {
+        var cachedSrv = getSurveyFromCache(foundLp.surveyId);
+        if (cachedSrv && cachedSrv.survey) {
+          linkedSurvey = cachedSrv.survey;
+        } else {
+          if (!dbPublic) dbPublic = readDatabaseRootObject(folder, false);
+          if (dbPublic && Array.isArray(dbPublic.surveys)) {
+            linkedSurvey = findSurveyInDb(dbPublic, foundLp.surveyId);
+          }
+        }
       }
 
-      putLpToCache(queryKey, foundLp, linkedSurvey, (dbPublic && dbPublic.company) || null);
+      var publicCompany = (dbPublic && dbPublic.company) || null;
+      putLpToCache(queryKey, foundLp, linkedSurvey, publicCompany);
+      if (linkedSurvey) {
+        putSurveyToCache(foundLp.surveyId, linkedSurvey, publicCompany);
+      }
 
       return jsonResponse({
         status: "success",
@@ -191,7 +246,7 @@ function doGet(e) {
         lp: foundLp,
         page: foundLp,
         survey: linkedSurvey,
-        company: (dbPublic && dbPublic.company) || null
+        company: publicCompany
       });
     }
 
@@ -209,6 +264,7 @@ function doGet(e) {
         }, 404);
       }
 
+      putSurveyToCache(surveyQuery, foundSurvey, dbSurvey.company || null);
       return jsonResponse({
         status: "success",
         survey: foundSurvey,
@@ -999,10 +1055,23 @@ function doPost(e) {
     putToChunkedCache(serializedSaved, CACHE_TTL_SECONDS);
     if (Array.isArray(mergedData.landingPages)) {
       invalidateLpCache(mergedData.landingPages);
+      rebuildLpIndexFromList(folder, mergedData.landingPages);
       for (var lpci = 0; lpci < mergedData.landingPages.length; lpci++) {
         var curSaveLp = mergedData.landingPages[lpci];
         if (curSaveLp && curSaveLp.id) {
-          putLpToCache(curSaveLp.id, curSaveLp, null, mergedData.company || null);
+          writeLpFileToDrive(folder, curSaveLp, true);
+          var srvSave = (curSaveLp.surveyId && Array.isArray(mergedData.surveys))
+            ? findSurveyInDb(mergedData, curSaveLp.surveyId)
+            : null;
+          putLpToCache(curSaveLp.id, curSaveLp, srvSave, mergedData.company || null);
+        }
+      }
+    }
+    if (Array.isArray(mergedData.surveys)) {
+      for (var srvi = 0; srvi < mergedData.surveys.length; srvi++) {
+        var curSaveSrv = mergedData.surveys[srvi];
+        if (curSaveSrv && curSaveSrv.id) {
+          putSurveyToCache(curSaveSrv.id, curSaveSrv, mergedData.company || null);
         }
       }
     }
@@ -1102,10 +1171,115 @@ function getSafeLpFileName(lpId) {
   return "LP_" + safe + ".json";
 }
 
-function writeLpFileToDrive(folder, lpObj) {
+function getLpJsonFolder(folder, createIfMissing) {
+  try {
+    if (!folder) return null;
+    var props = PropertiesService.getScriptProperties();
+    var cachedId = props.getProperty("SALEAD_PROP_LP_JSON_ID");
+    if (cachedId) {
+      try {
+        var fById = DriveApp.getFolderById(cachedId);
+        if (fById && !fById.isTrashed()) return fById;
+      } catch (eById) {}
+    }
+    var folders = folder.getFoldersByName("LandingPages_JSON");
+    if (folders.hasNext()) {
+      var foundF = folders.next();
+      try { props.setProperty("SALEAD_PROP_LP_JSON_ID", foundF.getId()); } catch (eP) {}
+      return foundF;
+    }
+    if (createIfMissing) {
+      var createdF = folder.createFolder("LandingPages_JSON");
+      try { props.setProperty("SALEAD_PROP_LP_JSON_ID", createdF.getId()); } catch (eP2) {}
+      return createdF;
+    }
+  } catch (eF) {}
+  return null;
+}
+
+function addLpKeysToIndexObj(indexObj, lpObj) {
+  if (!indexObj || !lpObj || !lpObj.id) return;
+  var lpId = String(lpObj.id);
+  var keys = [lpId, lpObj.originalId, lpObj.slug, lpObj.previewToken];
+  var slugTitle = normalizeLookupSlug(lpObj.title || lpObj.name || "");
+  var slugField = normalizeLookupSlug(lpObj.slug || "");
+  if (slugTitle) keys.push(slugTitle);
+  if (slugField) keys.push(slugField);
+  for (var i = 0; i < keys.length; i++) {
+    var k = String(keys[i] || "").trim().toLowerCase();
+    if (k) indexObj[k] = lpId;
+  }
+}
+
+function readLpIndex(folder) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var cachedStr = cache.get(LP_INDEX_CACHE_KEY);
+    if (cachedStr) {
+      return JSON.parse(cachedStr);
+    }
+    if (!folder) return {};
+    var files = folder.getFilesByName(LP_INDEX_FILE_NAME);
+    if (files.hasNext()) {
+      var raw = files.next().getBlob().getDataAsString("UTF-8");
+      if (raw) {
+        try { cache.put(LP_INDEX_CACHE_KEY, raw, LP_CACHE_TTL_SECONDS); } catch (ePut) {}
+        return JSON.parse(raw);
+      }
+    }
+  } catch (eIdx) {}
+  return {};
+}
+
+function writeLpIndex(folder, indexObj) {
+  try {
+    if (!indexObj || typeof indexObj !== "object") return;
+    var serialized = JSON.stringify(indexObj);
+    try { CacheService.getScriptCache().put(LP_INDEX_CACHE_KEY, serialized, LP_CACHE_TTL_SECONDS); } catch (eC) {}
+    if (!folder) return;
+    var files = folder.getFilesByName(LP_INDEX_FILE_NAME);
+    if (files.hasNext()) {
+      files.next().setContent(serialized);
+    } else {
+      folder.createFile(LP_INDEX_FILE_NAME, serialized, MimeType.PLAIN_TEXT);
+    }
+  } catch (eWrIdx) {}
+}
+
+function rebuildLpIndexFromList(folder, lpList) {
+  try {
+    if (!Array.isArray(lpList)) return;
+    var idx = {};
+    for (var i = 0; i < lpList.length; i++) {
+      addLpKeysToIndexObj(idx, lpList[i]);
+    }
+    writeLpIndex(folder, idx);
+  } catch (eReb) {}
+}
+
+function updateLpIndexEntry(folder, lpObj) {
+  try {
+    if (!lpObj || !lpObj.id) return;
+    var idx = readLpIndex(folder) || {};
+    addLpKeysToIndexObj(idx, lpObj);
+    writeLpIndex(folder, idx);
+  } catch (eUpd) {}
+}
+
+function resolveLpIdFromIndex(folder, queryKey) {
+  if (!queryKey) return "";
+  var idx = readLpIndex(folder);
+  if (!idx || typeof idx !== "object") return "";
+  var qLow = String(queryKey).trim().toLowerCase();
+  var qSlug = normalizeLookupSlug(queryKey);
+  return idx[qLow] || (qSlug ? idx[qSlug] : "") || "";
+}
+
+function writeLpFileToDrive(folder, lpObj, skipIndexUpdate) {
   try {
     if (!folder || !lpObj || !lpObj.id) return;
-    var lpFolder = getOrCreateFolder("LandingPages_JSON", folder);
+    var lpFolder = getLpJsonFolder(folder, true);
+    if (!lpFolder) return;
     var fileName = getSafeLpFileName(lpObj.id);
     var serialized = JSON.stringify(lpObj);
     var existing = lpFolder.getFilesByName(fileName);
@@ -1118,19 +1292,21 @@ function writeLpFileToDrive(folder, lpObj) {
     } else {
       lpFolder.createFile(fileName, serialized, MimeType.PLAIN_TEXT);
     }
+    if (!skipIndexUpdate) {
+      updateLpIndexEntry(folder, lpObj);
+    }
   } catch (eWr) {}
 }
 
 function readLpFileFromDrive(folder, queryKey, resolvedId) {
   try {
     if (!folder) return null;
-    var folders = folder.getFoldersByName("LandingPages_JSON");
-    if (!folders.hasNext()) return null;
-    var lpFolder = folders.next();
+    var lpFolder = getLpJsonFolder(folder, false);
+    if (!lpFolder) return null;
 
-    var directId = resolvedId || queryKey;
-    if (directId) {
-      var directFiles = lpFolder.getFilesByName(getSafeLpFileName(directId));
+    var indexedId = resolvedId || resolveLpIdFromIndex(folder, queryKey) || queryKey;
+    if (indexedId) {
+      var directFiles = lpFolder.getFilesByName(getSafeLpFileName(indexedId));
       if (directFiles.hasNext()) {
         var txt = directFiles.next().getBlob().getDataAsString("UTF-8");
         if (txt) return normalizeLandingPageModel(JSON.parse(txt));
@@ -1149,9 +1325,12 @@ function readLpFileFromDrive(folder, queryKey, resolvedId) {
         if (
           (parsed.id && String(parsed.id).toLowerCase() === qLow) ||
           (parsed.slug && (String(parsed.slug).toLowerCase() === qLow || normalizeLookupSlug(parsed.slug) === qSlug)) ||
-          (parsed.previewToken && String(parsed.previewToken).toLowerCase() === qLow)
+          (parsed.previewToken && String(parsed.previewToken).toLowerCase() === qLow) ||
+          (qSlug && normalizeLookupSlug(parsed.title || parsed.name || "") === qSlug)
         ) {
-          return normalizeLandingPageModel(parsed);
+          var normalizedMatch = normalizeLandingPageModel(parsed);
+          updateLpIndexEntry(folder, normalizedMatch);
+          return normalizedMatch;
         }
       } catch (eF) {}
     }
@@ -1895,13 +2074,35 @@ function buildLpCacheKey(queryKey) {
   return LP_CACHE_PREFIX + norm;
 }
 
+function buildSurveyCacheKey(queryKey) {
+  var norm = String(queryKey || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  if (norm.length > 80) norm = norm.substring(0, 80);
+  return SURVEY_CACHE_PREFIX + norm;
+}
+
 function getLpFromCache(queryKey) {
   try {
     if (!queryKey) return null;
     var cache = CacheService.getScriptCache();
-    var raw = cache.get(buildLpCacheKey(queryKey));
+    var directKey = buildLpCacheKey(queryKey);
+    var slugKey = buildLpCacheKey(normalizeLookupSlug(queryKey));
+    var raw = cache.get(directKey) || (slugKey !== directKey ? cache.get(slugKey) : null);
     if (!raw) return null;
-    return JSON.parse(raw);
+    var parsed = JSON.parse(raw);
+    if (parsed && parsed._chunked && parsed.baseKey && parsed.count > 0) {
+      var chunkKeys = [];
+      for (var i = 0; i < parsed.count; i++) {
+        chunkKeys.push(parsed.baseKey + "_C_" + i);
+      }
+      var chunkMap = cache.getAll(chunkKeys);
+      var parts = [];
+      for (var j = 0; j < chunkKeys.length; j++) {
+        if (!chunkMap[chunkKeys[j]]) return null;
+        parts.push(chunkMap[chunkKeys[j]]);
+      }
+      return JSON.parse(parts.join(""));
+    }
+    return parsed;
   } catch (e) {
     return null;
   }
@@ -1909,20 +2110,83 @@ function getLpFromCache(queryKey) {
 
 function putLpToCache(queryKey, lpObj, surveyObj, companyObj) {
   try {
-    if (!queryKey || !lpObj) return;
+    if (!lpObj) return;
     var payloadStr = JSON.stringify({
       landingPage: lpObj,
       survey: surveyObj || null,
       company: companyObj || null
     });
-    if (payloadStr.length > 95000) return; // Limite seguro de 100KB do CacheService
+    var cache = CacheService.getScriptCache();
+    var aliasKeys = [];
+    var rawAliases = [
+      queryKey,
+      lpObj.id,
+      lpObj.originalId,
+      lpObj.slug,
+      lpObj.previewToken,
+      normalizeLookupSlug(lpObj.slug || ""),
+      normalizeLookupSlug(lpObj.title || lpObj.name || "")
+    ];
+    for (var ai = 0; ai < rawAliases.length; ai++) {
+      if (!rawAliases[ai]) continue;
+      var k = buildLpCacheKey(rawAliases[ai]);
+      if (aliasKeys.indexOf(k) === -1) aliasKeys.push(k);
+    }
+    if (aliasKeys.length === 0) return;
+
+    var batch = {};
+    if (payloadStr.length <= 85000) {
+      for (var bi = 0; bi < aliasKeys.length; bi++) {
+        batch[aliasKeys[bi]] = payloadStr;
+      }
+      cache.putAll(batch, LP_CACHE_TTL_SECONDS);
+    } else {
+      var baseKey = buildLpCacheKey(lpObj.id || queryKey);
+      var count = Math.ceil(payloadStr.length / CHUNK_CHAR_SIZE);
+      if (count > 12) return; // Máximo ~780KB por LP em CacheService
+      var metaStr = JSON.stringify({ _chunked: true, baseKey: baseKey, count: count });
+      for (var ci = 0; ci < count; ci++) {
+        var start = ci * CHUNK_CHAR_SIZE;
+        batch[baseKey + "_C_" + ci] = payloadStr.substring(start, start + CHUNK_CHAR_SIZE);
+      }
+      for (var mi = 0; mi < aliasKeys.length; mi++) {
+        batch[aliasKeys[mi]] = metaStr;
+      }
+      cache.putAll(batch, LP_CACHE_TTL_SECONDS);
+    }
+  } catch (e) {}
+}
+
+function getSurveyFromCache(queryKey) {
+  try {
+    if (!queryKey) return null;
+    var cache = CacheService.getScriptCache();
+    var directKey = buildSurveyCacheKey(queryKey);
+    var slugKey = buildSurveyCacheKey(normalizeLookupSlug(queryKey));
+    var raw = cache.get(directKey) || (slugKey !== directKey ? cache.get(slugKey) : null);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+function putSurveyToCache(queryKey, surveyObj, companyObj) {
+  try {
+    if (!surveyObj) return;
+    var payloadStr = JSON.stringify({
+      survey: surveyObj,
+      company: companyObj || null
+    });
+    if (payloadStr.length > 90000) return;
     var cache = CacheService.getScriptCache();
     var batch = {};
-    batch[buildLpCacheKey(queryKey)] = payloadStr;
-    if (lpObj.id) batch[buildLpCacheKey(lpObj.id)] = payloadStr;
-    if (lpObj.slug) batch[buildLpCacheKey(lpObj.slug)] = payloadStr;
-    if (lpObj.previewToken) batch[buildLpCacheKey(lpObj.previewToken)] = payloadStr;
-    cache.putAll(batch, CACHE_TTL_SECONDS);
+    if (queryKey) batch[buildSurveyCacheKey(queryKey)] = payloadStr;
+    if (surveyObj.id) batch[buildSurveyCacheKey(surveyObj.id)] = payloadStr;
+    if (surveyObj.slug) batch[buildSurveyCacheKey(surveyObj.slug)] = payloadStr;
+    var sNorm = normalizeLookupSlug(surveyObj.name || "");
+    if (sNorm) batch[buildSurveyCacheKey(sNorm)] = payloadStr;
+    cache.putAll(batch, LP_CACHE_TTL_SECONDS);
   } catch (e) {}
 }
 
@@ -1935,9 +2199,15 @@ function invalidateLpCache(lpListOrKeys) {
       if (!item) return;
       if (typeof item === "string") {
         keys.push(buildLpCacheKey(item));
+        keys.push(buildLpCacheKey(normalizeLookupSlug(item)));
       } else {
         if (item.id) keys.push(buildLpCacheKey(item.id));
-        if (item.slug) keys.push(buildLpCacheKey(item.slug));
+        if (item.originalId) keys.push(buildLpCacheKey(item.originalId));
+        if (item.slug) {
+          keys.push(buildLpCacheKey(item.slug));
+          keys.push(buildLpCacheKey(normalizeLookupSlug(item.slug)));
+        }
+        if (item.title || item.name) keys.push(buildLpCacheKey(normalizeLookupSlug(item.title || item.name)));
         if (item.previewToken) keys.push(buildLpCacheKey(item.previewToken));
       }
     });
@@ -2082,21 +2352,42 @@ function getOrCreateSpreadsheet(folder, customSpreadsheetId) {
     } catch (eCustom) {}
   }
 
+  var props = PropertiesService.getScriptProperties();
+  var cachedSsId = props.getProperty("SALEAD_PROP_SS_ID");
+  if (cachedSsId) {
+    try {
+      return SpreadsheetApp.openById(cachedSsId);
+    } catch (eCachedSs) {}
+  }
+
   try {
     var activeSs = SpreadsheetApp.getActiveSpreadsheet();
-    if (activeSs) return activeSs;
+    if (activeSs) {
+      try { props.setProperty("SALEAD_PROP_SS_ID", activeSs.getId()); } catch (eP0) {}
+      return activeSs;
+    }
   } catch (eActive) {}
 
   try {
     var files = folder.getFilesByName(SPREADSHEET_BASE_NAME);
-    if (files.hasNext()) return SpreadsheetApp.openById(files.next().getId());
+    if (files.hasNext()) {
+      var foundSsId = files.next().getId();
+      try { props.setProperty("SALEAD_PROP_SS_ID", foundSsId); } catch (eP1) {}
+      return SpreadsheetApp.openById(foundSsId);
+    }
     var sheetFiles = folder.getFilesByType(MimeType.GOOGLE_SHEETS);
-    if (sheetFiles.hasNext()) return SpreadsheetApp.openById(sheetFiles.next().getId());
+    if (sheetFiles.hasNext()) {
+      var anySsId = sheetFiles.next().getId();
+      try { props.setProperty("SALEAD_PROP_SS_ID", anySsId); } catch (eP2) {}
+      return SpreadsheetApp.openById(anySsId);
+    }
   } catch (eSearch) {}
 
   if (DEFAULT_SPREADSHEET_ID) {
     try {
-      return SpreadsheetApp.openById(String(DEFAULT_SPREADSHEET_ID));
+      var defSs = SpreadsheetApp.openById(String(DEFAULT_SPREADSHEET_ID));
+      try { props.setProperty("SALEAD_PROP_SS_ID", defSs.getId()); } catch (eP3) {}
+      return defSs;
     } catch (eDef) {}
   }
 
@@ -2110,6 +2401,7 @@ function getOrCreateSpreadsheet(folder, customSpreadsheetId) {
       DriveApp.getRootFolder().removeFile(ssFile);
     } catch (eFallback) {}
   }
+  try { props.setProperty("SALEAD_PROP_SS_ID", newSs.getId()); } catch (eP4) {}
   return newSs;
 }
 
@@ -2177,11 +2469,25 @@ function setupDailyBackupTrigger() {
   ScriptApp.newTrigger("runDailyBackup").timeBased().everyDays(1).atHour(0).create();
 }
 
+function getCachedFolderByProp(propKey, folderName, parentFolder) {
+  var props = PropertiesService.getScriptProperties();
+  var cachedId = props.getProperty(propKey);
+  if (cachedId) {
+    try {
+      var f = DriveApp.getFolderById(cachedId);
+      if (f && !f.isTrashed()) return f;
+    } catch (e) {}
+  }
+  var resolved = getOrCreateFolder(folderName, parentFolder);
+  try { props.setProperty(propKey, resolved.getId()); } catch (eProp) {}
+  return resolved;
+}
+
 function getSaleadFolders() {
-  var rootFolder = getOrCreateFolder(ROOT_FOLDER_NAME);
-  var dataFolder = getOrCreateFolder(DATA_FOLDER_NAME, rootFolder);
-  var backupFolder = getOrCreateFolder(BACKUP_FOLDER_NAME, rootFolder);
-  var mediaFolder = getOrCreateFolder(MEDIA_FOLDER_NAME, rootFolder);
+  var rootFolder = getCachedFolderByProp("SALEAD_PROP_ROOT_ID", ROOT_FOLDER_NAME, null);
+  var dataFolder = getCachedFolderByProp("SALEAD_PROP_DATA_ID", DATA_FOLDER_NAME, rootFolder);
+  var backupFolder = getCachedFolderByProp("SALEAD_PROP_BACKUP_ID", BACKUP_FOLDER_NAME, rootFolder);
+  var mediaFolder = getCachedFolderByProp("SALEAD_PROP_MEDIA_ID", MEDIA_FOLDER_NAME, rootFolder);
   return {
     root: rootFolder,
     data: dataFolder,
