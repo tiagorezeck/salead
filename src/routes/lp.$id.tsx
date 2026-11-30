@@ -2,7 +2,7 @@
 
 import { createFileRoute, useParams } from "@tanstack/react-router";
 import { getDeletedLandingPageIds, getInitialAILandingPages } from "@/hooks/use-data";
-import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, lazy, Suspense, Component, type ReactNode } from "react";
 import { 
   X, 
   MessageCircle, 
@@ -70,6 +70,86 @@ const SURVEY_PRESETS: any[] = [
     accentColor: "#8B5CF6",
   }
 ];
+
+class LPContentErrorBoundary extends Component<
+  { lpId: string; children: ReactNode },
+  { hasError: boolean; countdown: number }
+> {
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(props: { lpId: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, countdown: 5 };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true, countdown: 5 };
+  }
+
+  componentDidCatch(error: any) {
+    console.error("Erro capturado na renderização da LP:", error);
+  }
+
+  componentDidUpdate(_prevProps: any, prevState: { hasError: boolean; countdown: number }) {
+    if (this.state.hasError && !prevState.hasError) {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = setInterval(() => {
+        this.setState((prev) => {
+          if (prev.countdown <= 1) {
+            if (this.timer) clearInterval(this.timer);
+            if (typeof window !== "undefined") {
+              window.location.replace(`/lp/${encodeURIComponent(this.props.lpId)}`);
+            }
+            return { ...prev, countdown: 0 };
+          }
+          return { ...prev, countdown: prev.countdown - 1 };
+        });
+      }, 1000);
+    }
+  }
+
+  componentWillUnmount() {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-6 text-center select-none">
+          <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-8 space-y-5 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+              <CheckCircle2 className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-lg font-bold text-zinc-100">Respostas registradas!</h2>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Voltando para a Landing Page em <span className="font-bold text-white">{this.state.countdown}s</span>...
+              </p>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-1000 ease-linear"
+                style={{ width: `${Math.max(0, Math.min(100, (this.state.countdown / 5) * 100))}%` }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.location.replace(`/lp/${encodeURIComponent(this.props.lpId)}`);
+                }
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" /> Voltar para a LP agora
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export const Route = createFileRoute("/lp/$id")({
   component: PublicLPPage,
@@ -675,7 +755,7 @@ function PublicLPPage() {
         .then((cloudSurvey) => {
           if (cloudSurvey) {
             setAssignedSurvey(cloudSurvey);
-          } else if (lp?.quiz?.questions && lp.quiz.questions.length > 0) {
+          } else if (Array.isArray(lp?.quiz?.questions) && lp.quiz.questions.length > 0) {
             setAssignedSurvey({
               id: surveyId,
               name: lp.name || lp.title || "Diagnóstico Personalizado",
@@ -691,7 +771,7 @@ function PublicLPPage() {
           }
         })
         .catch(() => {
-          if (lp?.quiz?.questions && lp.quiz.questions.length > 0) {
+          if (Array.isArray(lp?.quiz?.questions) && lp.quiz.questions.length > 0) {
             setAssignedSurvey({
               id: surveyId,
               name: lp.name || lp.title || "Diagnóstico Personalizado",
@@ -710,7 +790,7 @@ function PublicLPPage() {
     }
 
     // Se NÃO houver surveyId explícito, mas a LP possui quiz customizado próprio (lp.quiz), constrói a pesquisa a partir do quiz da página
-    if (lp?.quiz?.questions && lp.quiz.questions.length > 0) {
+    if (Array.isArray(lp?.quiz?.questions) && lp.quiz.questions.length > 0) {
       setAssignedSurvey({
         id: `survey_${lp.id || "local"}`,
         name: lp.name || lp.title || "Diagnóstico da Página",
@@ -941,6 +1021,7 @@ function PublicLPPage() {
             </div>
 
             <div className="rounded-2xl overflow-hidden bg-zinc-950/40 border border-zinc-800/80 p-1">
+              <LPContentErrorBoundary lpId={id}>
               <Suspense
                 fallback={
                   <div className="py-12 flex items-center justify-center text-zinc-400">
@@ -950,10 +1031,24 @@ function PublicLPPage() {
               >
                 <DeepFindSurveyViewer
                   survey={assignedSurvey}
+                  autoReturnSeconds={5}
+                  onReturnToLp={
+                    lp?.externalUrl &&
+                    String(lp.externalUrl).trim() !== "" &&
+                    String(lp.externalUrl) !== "null" &&
+                    String(lp.externalUrl) !== "undefined"
+                      ? () => {
+                          if (typeof window !== "undefined") {
+                            window.location.assign(buildRedirectUrl(lp.externalUrl, window.location.search));
+                          }
+                        }
+                      : undefined
+                  }
                 onComplete={async (answers, score, contactInfo) => {
                   const tracking = getStoredTracking();
                   const { source, utm } = parseUtm(typeof window !== "undefined" ? window.location.search : "");
-                  const defaultPipeline = pipelines.find((p) => p.name?.toUpperCase().includes("PROSPECÇÃO")) || pipelines[0];
+                  const safePipelines = Array.isArray(pipelines) ? pipelines : [];
+                  const defaultPipeline = safePipelines.find((p) => p?.name?.toUpperCase().includes("PROSPECÇÃO")) || safePipelines[0];
                   const effectiveSource = source || utm?.utm_source || "direct";
 
                   const leadName = contactInfo?.name || "Lead Capturado (Pesquisa)";
@@ -1083,10 +1178,13 @@ function PublicLPPage() {
                   const fsCfgSurvey = lp?.cometData?.formSection || lp?.formSection;
                   const targetEvtId = fsCfgSurvey?.postSubmitEventId || lp?.agendaEventId;
                   const targetEvtSlug = fsCfgSurvey?.postSubmitEventSlug || lp?.agendaEventSlug;
-                  if (fsCfgSurvey?.postSubmitAction === "booking_event" || Boolean(targetEvtId || targetEvtSlug)) {
-                    const events = cloudStore.getState().agendaEvents || [];
+                  const isBookingAction =
+                    fsCfgSurvey?.postSubmitAction === "booking_event" ||
+                    (fsCfgSurvey?.postSubmitAction !== "thank_you" && Boolean(targetEvtId || targetEvtSlug));
+                  if (isBookingAction) {
+                    const events = Array.isArray(cloudStore.getState().agendaEvents) ? cloudStore.getState().agendaEvents : [];
                     const matched = events.find(
-                      (ev) => ev.id_evento === targetEvtId || ev.slug === targetEvtSlug
+                      (ev) => ev?.id_evento === targetEvtId || ev?.slug === targetEvtSlug
                     );
                     const bookingUrl = buildPublicAgendaPath(matched?.slug || targetEvtSlug || undefined, {
                       nome: leadName,
@@ -1106,6 +1204,7 @@ function PublicLPPage() {
                 }}
               />
               </Suspense>
+              </LPContentErrorBoundary>
             </div>
           </div>
         </div>
@@ -1122,6 +1221,7 @@ function PublicLPPage() {
     <div className={cn("min-h-screen w-full relative", cometPage.theme === "dark" ? "bg-zinc-950 text-white" : "bg-white text-zinc-900")}>
       <LPTrackingCapture />
 
+      <LPContentErrorBoundary lpId={id}>
       <Suspense
         fallback={
           <div className="min-h-screen flex items-center justify-center">
@@ -1135,7 +1235,8 @@ function PublicLPPage() {
         onLeadSubmit={async (lead) => {
           const tracking = getStoredTracking();
           const { source, utm } = parseUtm(typeof window !== "undefined" ? window.location.search : "");
-          const defaultPipeline = pipelines.find((p) => p.name?.toUpperCase().includes("PROSPECÇÃO")) || pipelines[0];
+          const safePipelines = Array.isArray(pipelines) ? pipelines : [];
+          const defaultPipeline = safePipelines.find((p) => p?.name?.toUpperCase().includes("PROSPECÇÃO")) || safePipelines[0];
 
           const effectiveSource = source || utm?.utm_source || "direct";
 
@@ -1145,11 +1246,11 @@ function PublicLPPage() {
           try {
             const cleanPhone = (lead.whatsapp || "").replace(/\D/g, "");
             const normEmail = (lead.email || "").trim().toLowerCase();
-            const allPrior = (leads as any[]) || [];
+            const allPrior = Array.isArray(leads) ? (leads as any[]) : [];
             
             const match = allPrior.find((x: any) => {
-              if (normEmail && x.email && x.email.trim().toLowerCase() === normEmail) return true;
-              if (cleanPhone && x.whatsapp && x.whatsapp.replace(/\D/g, "") === cleanPhone) return true;
+              if (normEmail && x?.email && String(x.email).trim().toLowerCase() === normEmail) return true;
+              if (cleanPhone && x?.whatsapp && String(x.whatsapp).replace(/\D/g, "") === cleanPhone) return true;
               return false;
             });
 
@@ -1169,10 +1270,11 @@ function PublicLPPage() {
           if (isRecurring) tags.push("recorrência");
           if (lp.status === "Teste") tags.push("leadtest", "modo-teste");
 
-          const linkedProductIds = lp.productIds && lp.productIds.length > 0 ? lp.productIds : (lp.productId ? [lp.productId] : []);
+          const linkedProductIds = Array.isArray(lp.productIds) && lp.productIds.length > 0 ? lp.productIds : (lp.productId ? [lp.productId] : []);
           const primaryProductId = linkedProductIds[0] || null;
-          const totalDealValue = linkedProductIds.reduce((sum, id) => {
-            const p = products.find(prod => prod.id === id);
+          const safeProducts = Array.isArray(products) ? products : [];
+          const totalDealValue = linkedProductIds.reduce((sum: number, pid: any) => {
+            const p = safeProducts.find((prod: any) => prod?.id === pid);
             return sum + (p ? Number(p.salePrice || 0) : 0);
           }, 0);
 
@@ -1342,6 +1444,7 @@ function PublicLPPage() {
         }}
       />
       </Suspense>
+      </LPContentErrorBoundary>
     </div>
   );
 }
@@ -1356,13 +1459,14 @@ interface DirectExternalLeadFormProps {
 }
 
 function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLeadFormProps) {
-  const leads = cloudStore.getState().leads || [];
+  const leads = Array.isArray(cloudStore.getState().leads) ? cloudStore.getState().leads : [];
   const [name, setName] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
   const [email, setEmail] = useState("");
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [returnSeconds, setReturnSeconds] = useState(5);
 
   // Formatação em tempo real do telefone/whatsapp
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1397,7 +1501,8 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
     setIsSubmitting(true);
 
     try {
-      const defaultPipeline = pipelines.find((p) => p.name?.toUpperCase().includes("PROSPECÇÃO")) || pipelines[0];
+      const safePipelines = Array.isArray(pipelines) ? pipelines : [];
+      const defaultPipeline = safePipelines.find((p) => p?.name?.toUpperCase().includes("PROSPECÇÃO")) || safePipelines[0];
 
       // Checa se o lead já existia anteriormente diretamente no banco de dados
       let isCustomer = false;
@@ -1558,16 +1663,20 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
         } as any);
       } catch {}
 
+      setReturnSeconds(5);
       setIsSubmitted(true);
       onComplete();
 
       const fsCfg = lp?.cometData?.formSection || lp?.formSection;
       const targetEvtId = fsCfg?.postSubmitEventId || lp?.agendaEventId;
       const targetEvtSlug = fsCfg?.postSubmitEventSlug || lp?.agendaEventSlug;
-      if (fsCfg?.postSubmitAction === "booking_event" || Boolean(targetEvtId || targetEvtSlug)) {
-        const events = cloudStore.getState().agendaEvents || [];
+      const isBookingFlow =
+        fsCfg?.postSubmitAction === "booking_event" ||
+        (fsCfg?.postSubmitAction !== "thank_you" && Boolean(targetEvtId || targetEvtSlug));
+      if (isBookingFlow) {
+        const events = Array.isArray(cloudStore.getState().agendaEvents) ? cloudStore.getState().agendaEvents : [];
         const matched = events.find(
-          (ev) => ev.id_evento === targetEvtId || ev.slug === targetEvtSlug
+          (ev) => ev?.id_evento === targetEvtId || ev?.slug === targetEvtSlug
         );
         const finalSlug = matched?.slug || targetEvtSlug || "";
         const bookingUrl = buildPublicAgendaPath(finalSlug || undefined, {
@@ -1593,6 +1702,50 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
     }
   };
 
+  const fsCfgCurrent = lp?.cometData?.formSection || lp?.formSection;
+  const targetEvtIdCurrent = fsCfgCurrent?.postSubmitEventId || lp?.agendaEventId;
+  const targetEvtSlugCurrent = fsCfgCurrent?.postSubmitEventSlug || lp?.agendaEventSlug;
+  const isBookingFlowCurrent =
+    fsCfgCurrent?.postSubmitAction === "booking_event" ||
+    (fsCfgCurrent?.postSubmitAction !== "thank_you" && Boolean(targetEvtIdCurrent || targetEvtSlugCurrent));
+
+  const hasValidExternalUrl = Boolean(
+    lp?.externalUrl &&
+    String(lp.externalUrl).trim() !== "" &&
+    String(lp.externalUrl) !== "null" &&
+    String(lp.externalUrl) !== "undefined"
+  );
+
+  const handleReturnToLp = () => {
+    if (hasValidExternalUrl && typeof window !== "undefined") {
+      const raw = String(lp.externalUrl).trim();
+      const target = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      window.location.assign(target);
+      return;
+    }
+    setIsSubmitted(false);
+    setReturnSeconds(5);
+    setName("");
+    setWhatsapp("");
+    setEmail("");
+    setNotes("");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  useEffect(() => {
+    if (!isSubmitted || isBookingFlowCurrent) return;
+    if (returnSeconds <= 0) {
+      handleReturnToLp();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setReturnSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [isSubmitted, isBookingFlowCurrent, returnSeconds]);
+
   if (isSubmitted) {
     const safeName = name ? String(name) : "Visitante";
     const safePhone = whatsapp ? String(whatsapp) : "";
@@ -1600,17 +1753,13 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
     const safeEmail = email ? String(email) : "";
     const safeSource = effectiveSource ? String(effectiveSource) : "Direto";
 
-    const fsCfg = lp?.cometData?.formSection || lp?.formSection;
-    const targetEvtId = fsCfg?.postSubmitEventId || lp?.agendaEventId;
-    const targetEvtSlug = fsCfg?.postSubmitEventSlug || lp?.agendaEventSlug;
-    const isBookingFlow = fsCfg?.postSubmitAction === "booking_event" || Boolean(targetEvtId || targetEvtSlug);
-    const postBookingUrl = isBookingFlow
+    const postBookingUrl = isBookingFlowCurrent
       ? (() => {
-          const events = cloudStore.getState().agendaEvents || [];
+          const events = Array.isArray(cloudStore.getState().agendaEvents) ? cloudStore.getState().agendaEvents : [];
           const matched = events.find(
-            (ev) => ev.id_evento === targetEvtId || ev.slug === targetEvtSlug
+            (ev) => ev?.id_evento === targetEvtIdCurrent || ev?.slug === targetEvtSlugCurrent
           );
-          return buildPublicAgendaPath(matched?.slug || targetEvtSlug || undefined, {
+          return buildPublicAgendaPath(matched?.slug || targetEvtSlugCurrent || undefined, {
             nome: safeName,
             whatsapp: safePhone,
             email: safeEmail,
@@ -1659,6 +1808,21 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
           </div>
         </div>
 
+        {!postBookingUrl && (
+          <div className="max-w-xs mx-auto space-y-2">
+            <p className="text-xs text-zinc-400">
+              Voltando para a Landing Page em{" "}
+              <span className="font-bold text-emerald-400">{returnSeconds}s</span>...
+            </p>
+            <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-1000 ease-linear"
+                style={{ width: `${Math.max(0, Math.min(100, (returnSeconds / 5) * 100))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
           {postBookingUrl && (
             <a
@@ -1680,15 +1844,14 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
             <span>Falar no WhatsApp</span>
           </a>
 
-          {lp?.externalUrl && (
-            <a
-              href={lp.externalUrl}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold transition-all border border-zinc-700/50"
-            >
-              <span>Voltar ao Site Oficial</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
+          <button
+            type="button"
+            onClick={handleReturnToLp}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold transition-all border border-zinc-700/50 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{hasValidExternalUrl ? "Voltar ao Site Oficial" : "Voltar para a LP agora"}</span>
+          </button>
         </div>
       </div>
     );

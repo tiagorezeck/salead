@@ -38,6 +38,26 @@ interface DeepFindSurveyViewerProps {
   };
   onComplete?: (answers: Record<string, any>, calculatedScore?: number, leadData?: any) => void;
   isStandalone?: boolean;
+  onReturnToLp?: () => void;
+  autoReturnSeconds?: number;
+}
+
+function getOptLabel(opt: any): string {
+  if (opt === null || opt === undefined) return "";
+  if (typeof opt === "string" || typeof opt === "number") return String(opt);
+  if (typeof opt === "object") {
+    return String(opt.label ?? opt.title ?? opt.text ?? opt.value ?? opt.id ?? "");
+  }
+  return String(opt);
+}
+
+function getOptValue(opt: any): string {
+  if (opt === null || opt === undefined) return "";
+  if (typeof opt === "string" || typeof opt === "number") return String(opt);
+  if (typeof opt === "object") {
+    return String(opt.value ?? opt.label ?? opt.title ?? opt.id ?? "");
+  }
+  return String(opt);
 }
 
 // Helper para gerar um subtítulo que reforça a importância da resposta do participante
@@ -71,7 +91,9 @@ export function DeepFindSurveyViewer({
   leadId,
   leadData,
   onComplete,
-  isStandalone = false
+  isStandalone = false,
+  onReturnToLp,
+  autoReturnSeconds = 5,
 }: DeepFindSurveyViewerProps) {
   // Fluxo Inverso: Primeiro coleta os dados, depois responde as perguntas, depois entra o brinde/recompensa
   const [hasStarted, setHasStarted] = useState(Boolean(leadData?.name && leadData?.whatsapp));
@@ -81,6 +103,7 @@ export function DeepFindSurveyViewer({
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedVoucher, setCopiedVoucher] = useState(false);
+  const [returnCountdown, setReturnCountdown] = useState<number>(autoReturnSeconds);
   
   // Informações de contato: Nome completo, Whatsapp, Email e Empresa (selecionável como opção)
   const [contactInfo, setContactInfo] = useState({
@@ -107,7 +130,31 @@ export function DeepFindSurveyViewer({
     }
   }, [leadData?.name, leadData?.whatsapp, leadData?.email, leadData?.company]);
 
-  const questions: SurveyQuestion[] = survey.questions || [];
+  useEffect(() => {
+    if (!isSubmitted || !onReturnToLp || autoReturnSeconds <= 0) return;
+    setReturnCountdown(autoReturnSeconds);
+    const interval = window.setInterval(() => {
+      setReturnCountdown((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    const timeout = window.setTimeout(() => {
+      setIsSubmitted(false);
+      setCurrentIdx(0);
+      setAnswers({});
+      onReturnToLp();
+    }, autoReturnSeconds * 1000);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(timeout);
+    };
+  }, [isSubmitted, onReturnToLp, autoReturnSeconds]);
+
+  const questions: SurveyQuestion[] = Array.isArray(survey?.questions) ? survey.questions : [];
   const currentQ = questions[currentIdx];
   const progressPercent = questions.length > 0 ? Math.round(((currentIdx + 1) / questions.length) * 100) : 0;
 
@@ -172,14 +219,14 @@ export function DeepFindSurveyViewer({
 
   const calculateScoreAndTemperature = (ansMap: Record<string, any> = answers) => {
     let score = 50;
-    let minProfile = {
+    const minProfile = {
       momento: "Neutro",
       interesse: "Neutro",
       necessidade: "Neutro",
       temperatura: "Morno" as "Quente" | "Morno" | "Frio"
     };
 
-    const allValues = Object.values(ansMap).map(v => String(v).toLowerCase());
+    const allValues = Object.values(ansMap || {}).map(v => getOptLabel(v).toLowerCase());
 
     // Análise de calor / temperatura
     const hotKeywords = ["sim, frequentemente", "compromete o crescimento", "sim, com alta prioridade", "imediato (esta semana)", "sim, prontos para investir", "crítico e urgente", "tomador de decisão", "sim, verba já aprovada", "excelente", "superou as expectativas"];
@@ -552,7 +599,11 @@ export function DeepFindSurveyViewer({
           surveyName: survey.name,
           answers: finalAnswers
         };
-        if (onComplete) onComplete(finalAnswers, score, enrichedContact);
+        if (onComplete) {
+          Promise.resolve(onComplete(finalAnswers, score, enrichedContact)).catch((cbErr) => {
+            console.warn("onComplete callback notice:", cbErr);
+          });
+        }
       } catch (err) {
         console.error("Erro crítico ao persistir respostas:", err);
         // Garante que os dados locais salvos anteriormente permaneçam intactos na fila de recuperação
@@ -565,7 +616,11 @@ export function DeepFindSurveyViewer({
           temperature: minProfile.temperatura,
           score
         };
-        if (onComplete) onComplete(finalAnswers, score, fallbackContact);
+        if (onComplete) {
+          Promise.resolve(onComplete(finalAnswers, score, fallbackContact)).catch((cbErr) => {
+            console.warn("onComplete fallback notice:", cbErr);
+          });
+        }
       }
     } catch (err) {
       console.error("Erro geral no fluxo de submissão:", err);
@@ -604,11 +659,18 @@ export function DeepFindSurveyViewer({
   // TELA 3: APÓS A PESQUISA - RECOMPENSA / BRINDE / VOUCHER / PDF
   // -------------------------------------------------------------
   if (isSubmitted) {
-    const { score, minProfile } = calculateScoreAndTemperature();
-    const cleanWhatsapp = (survey.reward?.value || "5511999999999").replace(/\D/g, "");
+    const cleanWhatsapp = String(survey?.reward?.value || "5511999999999").replace(/\D/g, "");
     const whatsappMessage = encodeURIComponent(
-      `Olá! Acabei de responder ao questionário "${survey.name || "Pesquisa"}". Meu nome é ${contactInfo.name || "Participante"} e gostaria de resgatar meu brinde / benefício exclusivo!`
+      `Olá! Acabei de responder ao questionário "${String(survey?.name || "Pesquisa")}". Meu nome é ${String(contactInfo.name || "Participante")} e gostaria de resgatar meu brinde / benefício exclusivo!`
     );
+    const safeThankYouMsg =
+      typeof survey?.settings?.thankYouMessage === "string" && survey.settings.thankYouMessage.trim()
+        ? survey.settings.thankYouMessage
+        : "Obrigado por sua participação!";
+    const safeRewardValue =
+      survey?.reward?.value !== undefined && survey?.reward?.value !== null
+        ? String(survey.reward.value)
+        : "";
 
     return (
       <div className={isStandalone ? "min-h-screen bg-[#070B14] text-white flex flex-col justify-between p-4 md:p-8 font-sans selection:bg-orange-500 selection:text-white" : "w-full h-full flex flex-col justify-between p-2 sm:p-4 text-white overflow-y-auto"}>
@@ -620,7 +682,7 @@ export function DeepFindSurveyViewer({
             </div>
             <div>
               <h1 className="font-extrabold text-sm md:text-base tracking-wider uppercase text-white">
-                {survey.name || "QUESTIONÁRIO"}
+                {String(survey?.name || "QUESTIONÁRIO")}
               </h1>
               <p className="text-[10px] text-orange-400 font-bold uppercase tracking-widest">
                 {getSurveySubtitle(survey)}
@@ -644,10 +706,10 @@ export function DeepFindSurveyViewer({
                 <Sparkles className="h-3.5 w-3.5" /> Respostas Registradas com Sucesso
               </div>
               <h2 className="text-2xl md:text-3xl font-extrabold text-white">
-                {survey.settings?.thankYouMessage || "Obrigado por sua participação!"}
+                {safeThankYouMsg}
               </h2>
               <p className="text-xs md:text-sm text-zinc-400 max-w-lg mx-auto">
-                Olá, <strong className="text-white">{contactInfo.name || "amigo(a)"}</strong>! Suas respostas foram salvas com sucesso. Confira e resgate seu benefício abaixo:
+                Olá, <strong className="text-white">{String(contactInfo.name || "amigo(a)")}</strong>! Suas respostas foram salvas com sucesso. Confira e resgate seu benefício abaixo:
               </p>
             </div>
 
@@ -705,10 +767,10 @@ export function DeepFindSurveyViewer({
                     <ShieldCheck className="h-4 w-4 text-emerald-400" /> Atendimento direto e sem filas
                   </span>
                 </div>
-              ) : survey.reward?.type === 'file' ? (
+              ) : survey?.reward?.type === 'file' ? (
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <a
-                    href={survey.reward?.value || "#"}
+                    href={safeRewardValue || "#"}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-8 py-4 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-sm uppercase tracking-wider shadow-[0_0_25px_rgba(255,107,0,0.4)] transition-all cursor-pointer"
@@ -717,10 +779,10 @@ export function DeepFindSurveyViewer({
                     Baixar Arquivo / PDF Agora
                   </a>
                 </div>
-              ) : survey.reward?.value ? (
+              ) : safeRewardValue ? (
                 <div className="pt-2 flex flex-wrap items-center gap-3">
                   <a
-                    href={survey.reward.value}
+                    href={safeRewardValue}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-8 py-4 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-sm uppercase tracking-wider shadow-[0_0_25px_rgba(255,107,0,0.4)] transition-all cursor-pointer"
@@ -754,18 +816,18 @@ export function DeepFindSurveyViewer({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
               <div className="bg-[#111A2E] border border-[#1E293B] rounded-2xl p-4 space-y-1">
                 <div className="text-[10px] text-zinc-400 uppercase font-black tracking-wider">Participante</div>
-                <div className="text-sm font-bold text-white truncate">{contactInfo.name || "Registrado"}</div>
+                <div className="text-sm font-bold text-white truncate">{String(contactInfo.name || "Registrado")}</div>
               </div>
 
               <div className="bg-[#111A2E] border border-[#1E293B] rounded-2xl p-4 space-y-1">
                 <div className="text-[10px] text-zinc-400 uppercase font-black tracking-wider">Contato</div>
-                <div className="text-sm font-bold text-white truncate">{contactInfo.whatsapp || "Registrado"}</div>
+                <div className="text-sm font-bold text-white truncate">{String(contactInfo.whatsapp || "Registrado")}</div>
               </div>
 
               <div className="bg-[#111A2E] border border-[#1E293B] rounded-2xl p-4 space-y-1">
                 <div className="text-[10px] text-zinc-400 uppercase font-black tracking-wider">Empresa / Perfil</div>
                 <div className="text-sm font-bold text-white truncate">
-                  {contactInfo.hasCompany === "yes" && contactInfo.company ? contactInfo.company : "Pessoa Física"}
+                  {contactInfo.hasCompany === "yes" && contactInfo.company ? String(contactInfo.company) : "Pessoa Física"}
                 </div>
               </div>
 
@@ -776,6 +838,34 @@ export function DeepFindSurveyViewer({
                 </div>
               </div>
             </div>
+
+            {onReturnToLp && (
+              <div className="p-4 rounded-2xl bg-[#111A2E] border border-orange-500/30 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-300 font-medium">
+                    Voltando para a Landing Page em <strong className="text-orange-400 font-mono tabular-nums">{returnCountdown}s</strong>...
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSubmitted(false);
+                      setCurrentIdx(0);
+                      setAnswers({});
+                      onReturnToLp();
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    Voltar para a LP agora
+                  </button>
+                </div>
+                <div className="w-full h-1.5 bg-[#070B14] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-orange-500 transition-all duration-1000 ease-linear"
+                    style={{ width: `${Math.max(0, Math.min(100, (returnCountdown / Math.max(1, autoReturnSeconds)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="p-4 rounded-2xl bg-orange-500/5 border border-orange-500/20 text-xs text-zinc-300 flex items-center justify-center gap-2">
               <ShieldCheck className="h-4 w-4 text-orange-400 shrink-0" />
@@ -1039,7 +1129,7 @@ export function DeepFindSurveyViewer({
 
           {/* Enunciado da Pergunta */}
           <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-white leading-snug tracking-tight">
-            {currentQ.question}
+            {String((currentQ as any).question || (currentQ as any).title || "")}
           </h2>
 
           {/* Opções de Resposta em Grid Horizontal */}
@@ -1077,7 +1167,7 @@ export function DeepFindSurveyViewer({
                 <span>Extremamente Provável</span>
               </div>
             </div>
-          ) : currentQ.options && currentQ.options.length > 0 ? (
+          ) : Array.isArray(currentQ.options) && currentQ.options.length > 0 ? (
             /* Cards de Escolha */
             <div className={cn(
               "grid gap-3.5",
@@ -1088,12 +1178,14 @@ export function DeepFindSurveyViewer({
                   : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5"
             )}>
               {currentQ.options.map((opt, optIdx) => {
-                const isSelected = selectedAnswer === opt;
+                const optLabel = getOptLabel(opt);
+                const optValue = getOptValue(opt);
+                const isSelected = selectedAnswer === optValue || selectedAnswer === optLabel;
                 return (
                   <button
                     key={optIdx}
                     type="button"
-                    onClick={() => handleSelectOption(opt)}
+                    onClick={() => handleSelectOption(optValue)}
                     className={cn(
                       "group p-5 rounded-2xl border text-center transition-all duration-200 cursor-pointer flex flex-col items-center justify-center gap-3 min-h-[110px]",
                       isSelected
@@ -1116,7 +1208,7 @@ export function DeepFindSurveyViewer({
                       "text-xs md:text-sm font-bold leading-tight transition-colors",
                       isSelected ? "text-white" : "text-zinc-300 group-hover:text-white"
                     )}>
-                      {opt}
+                      {optLabel}
                     </span>
                   </button>
                 );

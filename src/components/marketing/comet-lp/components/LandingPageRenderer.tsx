@@ -632,13 +632,15 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
   }) => {
     const lpAgendaId = page.formSection?.postSubmitEventId || (page as any)?.agendaEventId;
     const lpAgendaSlug = page.formSection?.postSubmitEventSlug || (page as any)?.agendaEventSlug;
+    const explicitAction = page.formSection?.postSubmitAction;
     const hasPostBooking =
-      page.formSection?.postSubmitAction === "booking_event" ||
-      Boolean(lpAgendaId || lpAgendaSlug);
+      explicitAction === "booking_event" ||
+      (explicitAction !== "thank_you" && Boolean(lpAgendaId || lpAgendaSlug));
     if (!hasPostBooking) return null;
-    const events = cloudStore.getState().agendaEvents || [];
+    const rawEvents = cloudStore.getState().agendaEvents;
+    const events = Array.isArray(rawEvents) ? rawEvents : [];
     const matched = events.find(
-      (ev) => ev.id_evento === lpAgendaId || ev.slug === lpAgendaSlug
+      (ev) => ev && (ev.id_evento === lpAgendaId || ev.slug === lpAgendaSlug)
     );
     const targetSlug = matched?.slug || lpAgendaSlug || "";
     const urlUtms = extractUrlUtms();
@@ -810,6 +812,49 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [thankYouCountdown, setThankYouCountdown] = useState(5);
+
+  const resetToLpView = () => {
+    setIsSubmitted(false);
+    setIsGiftModalOpen(false);
+    setIsSurveyModalOpen(false);
+    setIsLeadModalOpen(false);
+    setIsSurveyLeadFormOpen(false);
+    setSubmitError("");
+    setLeadName("");
+    setLeadPhone("");
+    setLeadEmail("");
+    setCustomFormAnswers({});
+    if (typeof window !== "undefined") {
+      try {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } catch {}
+    }
+  };
+
+  useEffect(() => {
+    if (!isSubmitted || isEditorPreview || isSurveyModalOpen) return;
+    const hasBookingRedirect = Boolean(getPostSubmitBookingUrl());
+    if (hasBookingRedirect && !isGiftModalOpen) return;
+
+    setThankYouCountdown(5);
+    const interval = window.setInterval(() => {
+      setThankYouCountdown((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    const timeout = window.setTimeout(() => {
+      resetToLpView();
+    }, 5000);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(timeout);
+    };
+  }, [isSubmitted, isEditorPreview, isSurveyModalOpen, isGiftModalOpen]);
 
   // Campos limpos padrão: apenas Nome, WhatsApp e E-mail (removido faturamento conforme solicitado pelo usuário)
   const cleanFormFields = useMemo(() => {
@@ -965,7 +1010,9 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
       // 1. Notifica callback da página se disponível, ou executa submissão direta
       if (onLeadSubmit) {
         try {
-          onLeadSubmit(payload);
+          Promise.resolve(onLeadSubmit(payload)).catch((cbErr) => {
+            console.warn("onLeadSubmit async notice:", cbErr);
+          });
         } catch (e) {
           console.warn("onLeadSubmit callback notice:", e);
         }
@@ -2723,6 +2770,20 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                               ? "Seus dados já foram pré-preenchidos na agenda. Clique abaixo se o redirecionamento não iniciar automaticamente."
                               : "Verifique sua caixa de entrada e seu WhatsApp para acessar seu material."}
                           </p>
+                          {!postBookingUrl && !isEditorPreview && (
+                            <div className="pt-1 space-y-2">
+                              <p className="text-[11px] text-emerald-300 font-medium">
+                                Voltando para a Landing Page em <strong className="font-mono tabular-nums">{thankYouCountdown}s</strong>...
+                              </p>
+                              <button
+                                type="button"
+                                onClick={resetToLpView}
+                                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-colors"
+                              >
+                                Voltar para a LP agora
+                              </button>
+                            </div>
+                          )}
                           {postBookingUrl && (
                             <a
                               href={postBookingUrl}
@@ -6888,6 +6949,19 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                         ? "Estamos direcionando você para escolher o melhor dia e horário na agenda com seus dados já preenchidos."
                         : "Nossa equipe executiva entrará em contato via WhatsApp e e-mail nos próximos minutos para dar continuidade ao seu atendimento."}
                     </p>
+                    {!postBookingUrl && !isEditorPreview && (
+                      <div className="max-w-sm mx-auto space-y-2 pt-1">
+                        <p className={`text-xs font-medium ${page.theme === "light" ? "text-zinc-600" : "text-zinc-300"}`}>
+                          Voltando para a Landing Page em <strong className="text-emerald-500 font-mono tabular-nums">{thankYouCountdown}s</strong>...
+                        </p>
+                        <div className={`w-full h-1.5 rounded-full overflow-hidden ${page.theme === "light" ? "bg-zinc-200" : "bg-zinc-800"}`}>
+                          <div
+                            className="h-full bg-emerald-500 transition-all duration-1000 ease-linear"
+                            style={{ width: `${Math.max(0, Math.min(100, (thankYouCountdown / 5) * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
                     {postBookingUrl && (
                       <div className="pt-1">
                         <a
@@ -6900,7 +6974,7 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                         </a>
                       </div>
                     )}
-                    {page.formSection.gift?.enabled && (
+                    {page.formSection?.gift?.enabled && (
                       <div className="pt-2">
                         <button
                           type="button"
@@ -6915,14 +6989,14 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => setIsSubmitted(false)}
+                      onClick={resetToLpView}
                       className={`px-6 py-2.5 rounded-xl text-xs font-bold cursor-pointer ${
                         page.theme === "light"
                           ? "bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-200"
                           : "bg-zinc-800 hover:bg-zinc-700 text-white"
                       }`}
                     >
-                      Enviar Outro Contato
+                      Voltar para a Landing Page Agora
                     </button>
                   </div>
                 );
@@ -8394,6 +8468,8 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                   <DeepFindSurveyViewer
                     survey={surveyToUse}
                     leadData={surveyLeadData || { name: leadName, email: leadEmail, whatsapp: leadPhone }}
+                    autoReturnSeconds={5}
+                    onReturnToLp={!isEditorPreview && !page.formSection?.gift?.enabled && !getPostSubmitBookingUrl() ? resetToLpView : undefined}
                     onComplete={(answers, calculatedScore, leadContact) => {
                       const payload = {
                         name: leadContact?.name || surveyLeadData?.name || leadName || "Lead Qualificado",
@@ -8411,23 +8487,29 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                         source: "comet-survey-flow",
                       };
                       if (onLeadSubmit) {
-                        try { onLeadSubmit(payload); } catch {}
+                        try {
+                          Promise.resolve(onLeadSubmit(payload)).catch((cbErr) => {
+                            console.warn("onLeadSubmit survey notice:", cbErr);
+                          });
+                        } catch {}
                       }
-                      setIsSubmitted(true);
-                      setIsSurveyModalOpen(false);
+                      const bookingUrl = getPostSubmitBookingUrl({
+                        nome: payload.name,
+                        whatsapp: payload.whatsapp,
+                        email: payload.email,
+                      });
                       if (page.formSection?.gift?.enabled) {
+                        setIsSubmitted(true);
+                        setIsSurveyModalOpen(false);
                         setIsGiftModalOpen(true);
+                      } else if (bookingUrl && !isEditorPreview) {
+                        setIsSubmitted(true);
+                        setIsSurveyModalOpen(false);
+                        setTimeout(() => {
+                          window.location.assign(bookingUrl);
+                        }, 1000);
                       } else {
-                        const bookingUrl = getPostSubmitBookingUrl({
-                          nome: payload.name,
-                          whatsapp: payload.whatsapp,
-                          email: payload.email,
-                        });
-                        if (bookingUrl && !isEditorPreview) {
-                          setTimeout(() => {
-                            window.location.assign(bookingUrl);
-                          }, 1000);
-                        }
+                        setIsSubmitted(true);
                       }
                       try {
                         confetti({
@@ -8649,12 +8731,26 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
               </a>
             </div>
 
+            {!isEditorPreview && (
+              <div className="space-y-1.5 pt-1">
+                <p className="text-[11px] text-zinc-400">
+                  Voltando para a Landing Page em <strong className="text-amber-400 font-mono tabular-nums">{thankYouCountdown}s</strong>...
+                </p>
+                <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-500 transition-all duration-1000 ease-linear"
+                    style={{ width: `${Math.max(0, Math.min(100, (thankYouCountdown / 5) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               type="button"
-              onClick={() => setIsGiftModalOpen(false)}
+              onClick={resetToLpView}
               className="text-xs text-zinc-400 hover:text-zinc-200 transition-colors font-semibold cursor-pointer"
             >
-              Fechar esta janela
+              Voltar para a Landing Page
             </button>
           </div>
         </div>
