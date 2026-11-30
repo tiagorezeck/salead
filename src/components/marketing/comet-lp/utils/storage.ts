@@ -59,6 +59,14 @@ export function loadSavedLandingPages(): LandingPage[] {
     const deletedSet = new Set((db.deletedLpIds || []).map(String));
     const mergedMap = new Map<string, LandingPage>();
 
+    const isFull = (p: any) =>
+      Boolean(
+        p &&
+          (p.externalUrl ||
+            (p.hero && (p.hero.headline || p.hero.subheadline || p.hero.ctaText)) ||
+            (Array.isArray(p.bentoGrid?.items) && p.bentoGrid.items.length > 0))
+      );
+
     for (const p of (db.landingPages || []) as any[]) {
       if (!p || (!p.id && !p.slug) || isCorruptedLeadRow(p)) continue;
       if (deletedSet.has(String(p.id)) || (p.slug && deletedSet.has(String(p.slug)))) continue;
@@ -67,10 +75,14 @@ export function loadSavedLandingPages(): LandingPage[] {
       if (!existing) {
         mergedMap.set(itemKey, normalizePage(p));
       } else {
+        const existingFull = isFull(existing);
+        const newFull = isFull(p);
         const existingTime = getLpTs(existing);
         const newTime = getLpTs(p);
-        if (newTime >= existingTime) {
+        if ((newFull && !existingFull) || (newFull === existingFull && newTime >= existingTime)) {
           mergedMap.set(itemKey, normalizePage({ ...existing, ...p }));
+        } else {
+          mergedMap.set(itemKey, normalizePage({ ...p, ...existing }));
         }
       }
     }
@@ -80,9 +92,11 @@ export function loadSavedLandingPages(): LandingPage[] {
       if (!deletedSet.has(String(active.id)) && !(active.slug && deletedSet.has(String(active.slug)))) {
         const itemKey = String(active.id || active.slug);
         const existing = mergedMap.get(itemKey);
+        const existingFull = isFull(existing);
+        const activeFull = isFull(active);
         const existingTime = getLpTs(existing);
         const activeTime = getLpTs(active);
-        if (!existing || activeTime >= existingTime) {
+        if (!existing || (activeFull && !existingFull) || (activeFull === existingFull && activeTime >= existingTime)) {
           mergedMap.set(itemKey, normalizePage({ ...(existing || {}), ...active }));
         }
       }

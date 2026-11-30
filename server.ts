@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI, Type } from "@google/genai";
 import { generateHighConversionLP, detectArchetype, type LPGenerationParams } from "./src/modules/landing-pages/services/high-conversion-engine";
-import { cometLpRouter, syncDriveDataToDisk } from "./src/components/marketing/comet-lp/server/cometRoutes";
+import { cometLpRouter, syncDriveDataToDisk, warmPublicLpCacheOnBoot } from "./src/components/marketing/comet-lp/server/cometRoutes";
 import { GLOBAL_GAS_CONFIG, normalizeGasUrl, setGlobalGasConfig } from "./src/config/gasConfig";
 
 const app = express();
@@ -1332,6 +1332,7 @@ function applyHeuristicModifications(prompt: string, currentLP: any) {
 
 // Vite and Express server setup
 if (!process.env.VERCEL) {
+  warmPublicLpCacheOnBoot();
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });

@@ -215,8 +215,23 @@ function getLpTs(p: any): number {
 function hasFullLpContent(p: any): boolean {
   if (!p || typeof p !== "object") return false;
   if (p.externalUrl || p.external_url || p.type === "URL Externa" || p.template === "External") return true;
-  if (p.hero && typeof p.hero === "object" && (p.hero.headline || p.hero.ctaText || p.hero.model)) return true;
+  if (
+    p.hero &&
+    typeof p.hero === "object" &&
+    Boolean(
+      p.hero.headline ||
+        p.hero.subheadline ||
+        p.hero.ctaText ||
+        p.hero.badgeText ||
+        p.hero.imageUrl ||
+        p.hero.videoUrl
+    )
+  ) {
+    return true;
+  }
   if (Array.isArray(p.bentoGrid?.items) && p.bentoGrid.items.length > 0) return true;
+  if (Array.isArray(p.sections) && p.sections.length > 0) return true;
+  if (p.headline || p.description) return true;
   if (typeof p["Config JSON"] === "string" && p["Config JSON"].trim().startsWith("{")) return true;
   return false;
 }
@@ -503,62 +518,24 @@ function PublicLPPage() {
                 resolveFast();
               }
             };
-            const deadline = setTimeout(finish, 2800);
+            const deadline = setTimeout(finish, 4500);
 
-            const onCandidate = (cand: any) => {
-              applyRemoteIfNewer(cand);
-              if (bestPage && hasFullLpContent(bestPage)) {
+            cloudStore
+              .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
+              .then((cloudPage) => {
+                if (cloudPage) applyRemoteIfNewer(cloudPage);
+              })
+              .catch(() => {})
+              .finally(() => {
                 clearTimeout(deadline);
                 finish();
-              }
-            };
-
-            Promise.allSettled([
-              fetchPageFromServerPreview(id, { bypassCache: false })
-                .then((srvPage) => onCandidate(srvPage))
-                .catch(() => {}),
-              cloudStore
-                .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
-                .then((cloudPage) => onCandidate(cloudPage))
-                .catch(() => {}),
-            ]).finally(() => {
-              clearTimeout(deadline);
-              finish();
-            });
+              });
           });
         } catch (srvErr) {
           console.error("Step 2 (Cloud/Sheets Fetch) error:", srvErr);
         }
 
         if (bestPage && hasFullLpContent(bestPage)) return;
-
-        // =====================================================================
-        // PASSO 3: BOOTSTRAP DE RESERVA DO GOOGLE SHEETS / DRIVE (LIMITE RÍGIDO 2.4s)
-        // =====================================================================
-        if (!bestPage && !cloudStore.getStatus().loadedFromCloud) {
-          try {
-            const booted: any = await Promise.race([
-              cloudStore.bootstrap(),
-              new Promise((resolve) => setTimeout(() => resolve(null), 2400)),
-            ]);
-            const liveMatch = booted
-              ? (booted.activePreviewPage && matchesTarget(booted.activePreviewPage) ? booted.activePreviewPage : null) ||
-                (Array.isArray(booted.landingPages) ? booted.landingPages.find(matchesTarget) : null)
-              : null;
-
-            if (liveMatch && isMounted) {
-              applyRemoteIfNewer(liveMatch);
-              if (!bestPage) {
-                setLp(liveMatch);
-                setLoading(false);
-                recordVisitForLP(liveMatch).catch(() => {});
-              }
-              if (hasFullLpContent(liveMatch)) return;
-            }
-          } catch (liveErr) {
-            console.error("Step 3 (Bootstrap Cloud) error:", liveErr);
-          }
-        }
 
         if (bestPage && isMounted) {
           setLp(bestPage);

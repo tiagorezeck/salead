@@ -781,15 +781,38 @@ export const mapLPFromDb = (row: any): LandingPage => {
   const actualVisits = Math.max(rawVisits, leadsCount);
   const conversionRate = actualVisits > 0 ? Math.min(100, Math.round((leadsCount / actualVisits) * 100)) : 0;
 
-  const heroModel = row.heroModel || row.hero?.model || config.heroModel || config.hero?.model || content.heroModel || content.hero?.model || row.hero_model || config.hero_model;
-  const rawHero = (row.hero && Object.keys(row.hero).length > 0)
-    ? row.hero
-    : (config.hero || content.hero || row.hero);
+  const heroModel =
+    row.hero?.model && (row.hero?.headline || row.hero?.ctaText || row.hero?.subheadline)
+      ? row.hero.model
+      : config.hero?.model ||
+        content.hero?.model ||
+        row.heroModel ||
+        config.heroModel ||
+        content.heroModel ||
+        row.hero_model ||
+        config.hero_model ||
+        row.hero?.model;
 
-  const hero = rawHero ? {
-    ...rawHero,
-    model: heroModel || rawHero.model || "split_image",
-  } : undefined;
+  const rowHeroHasContent = Boolean(
+    row.hero &&
+      typeof row.hero === "object" &&
+      (row.hero.headline || row.hero.subheadline || row.hero.ctaText || row.hero.imageUrl || row.hero.videoUrl)
+  );
+  const rawHero =
+    rowHeroHasContent || config.hero || content.hero
+      ? {
+          ...(content.hero || {}),
+          ...(config.hero || {}),
+          ...(rowHeroHasContent ? row.hero : {}),
+        }
+      : row.hero;
+
+  const hero = rawHero
+    ? {
+        ...rawHero,
+        ...(heroModel || rawHero.model ? { model: heroModel || rawHero.model } : {}),
+      }
+    : undefined;
 
   const tCam = row.updatedAt ? new Date(row.updatedAt).getTime() : 0;
   const tSnk = row.updated_at ? new Date(row.updated_at).getTime() : 0;
@@ -1603,6 +1626,16 @@ export function useData() {
           mergedMap.set(key, lp);
         } else {
           const prev = mergedMap.get(key)!;
+          const prevFull = Boolean(
+            (prev.hero && (prev.hero.headline || prev.hero.subheadline || prev.hero.ctaText)) ||
+              prev.bentoGrid?.items?.length ||
+              prev.externalUrl
+          );
+          const lpFull = Boolean(
+            (lp.hero && (lp.hero.headline || lp.hero.subheadline || lp.hero.ctaText)) ||
+              lp.bentoGrid?.items?.length ||
+              lp.externalUrl
+          );
           const prevTime = Math.max(
             new Date((prev as any).updatedAt || 0).getTime() || 0,
             new Date((prev as any).updated_at || 0).getTime() || 0,
@@ -1616,8 +1649,10 @@ export function useData() {
           const lpModel = (lp as any).heroModel || lp.hero?.model || (lp as any).hero_model || "split_image";
           const prevModel = (prev as any).heroModel || prev.hero?.model || (prev as any).hero_model || "split_image";
           const lpWins =
-            lpTime > prevTime ||
-            (lpTime === prevTime && (lpModel !== "split_image" || prevModel === "split_image"));
+            (lpFull && !prevFull) ||
+            (lpFull === prevFull &&
+              (lpTime > prevTime ||
+                (lpTime === prevTime && (lpModel !== "split_image" || prevModel === "split_image"))));
           const base = lpWins ? { ...prev, ...lp } : { ...lp, ...prev };
           const newer = lpWins ? lp : prev;
           const heroModel = (newer as any).heroModel || newer.hero?.model || (newer as any).hero_model || (base as any).heroModel || base.hero?.model || "split_image";
@@ -1626,7 +1661,9 @@ export function useData() {
             id: isUUID(prev.id) ? prev.id : (isUUID(lp.id) ? lp.id : (prev.id || lp.id)),
             heroModel,
             hero_model: heroModel,
-            hero: (newer.hero && newer.hero.model) ? { ...newer.hero, model: heroModel } : (base.hero ? { ...base.hero, model: heroModel } : base.hero),
+            hero: (newer.hero && (newer.hero.headline || newer.hero.ctaText || newer.hero.subheadline))
+              ? { ...newer.hero, model: heroModel }
+              : (base.hero ? { ...base.hero, model: heroModel } : base.hero),
             quiz: base.quiz || prev.quiz || lp.quiz,
             bentoGrid: base.bentoGrid || prev.bentoGrid || lp.bentoGrid,
             testimonials: base.testimonials || prev.testimonials || lp.testimonials,
@@ -1637,6 +1674,8 @@ export function useData() {
             customElementStyles: base.customElementStyles || prev.customElementStyles || lp.customElementStyles,
             floatingImages: base.floatingImages || prev.floatingImages || lp.floatingImages,
             faq: base.faq || prev.faq || lp.faq,
+            visits: Math.max(Number(prev.visits || 0), Number(lp.visits || 0)),
+            leads: Math.max(Number(prev.leads || 0), Number(lp.leads || 0)),
           });
         }
       }
@@ -3160,7 +3199,16 @@ export function useData() {
       
       const currentCache = queryClient.getQueryData<LandingPage[]>(['landing_pages']) || [];
       const cloudList = getLocalLandingPages();
-      const existing = currentCache.find(p => p.id === cleanId || (p as any).originalId === cleanId || (targetObj.slug && p.slug === targetObj.slug)) ||
+      const cloudDbState = cloudStore.getState();
+      const analyticsConfig = cleanId ? cloudDbState.lpAnalytics?.configsById?.[cleanId] : null;
+      const activePreviewMatch =
+        cloudDbState.activePreviewPage &&
+        (cloudDbState.activePreviewPage.id === cleanId || (targetObj.slug && cloudDbState.activePreviewPage.slug === targetObj.slug))
+          ? cloudDbState.activePreviewPage
+          : null;
+      const existing = activePreviewMatch ||
+                       analyticsConfig ||
+                       currentCache.find(p => p.id === cleanId || (p as any).originalId === cleanId || (targetObj.slug && p.slug === targetObj.slug)) ||
                        cloudList.find(p => p.id === cleanId || (p as any).originalId === cleanId || (targetObj.slug && p.slug === targetObj.slug)) ||
                        getInitialAILandingPages().find(p => p.id === cleanId || (targetObj.slug && p.slug === targetObj.slug));
       const targetId = existing?.id || cleanId;

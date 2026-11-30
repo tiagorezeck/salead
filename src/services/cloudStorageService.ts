@@ -68,14 +68,71 @@ function parseMultiColumnConfigJsonCloud(raw: any): any {
 
 function hasFullLpContentCloud(lp: any): boolean {
   if (!lp || typeof lp !== "object") return false;
-  if (lp.externalUrl && (lp.type === "URL Externa" || lp.template === "External" || lp.isExternal)) {
+  if (lp.externalUrl || lp.external_url || lp.type === "URL Externa" || lp.template === "External" || lp.isExternal) {
     return true;
   }
-  return Boolean(
+  if (
     lp.hero &&
-      typeof lp.hero === "object" &&
-      (lp.hero.headline || lp.hero.subheadline || Object.keys(lp.hero).length > 1)
-  );
+    typeof lp.hero === "object" &&
+    Boolean(
+      lp.hero.headline ||
+        lp.hero.subheadline ||
+        lp.hero.ctaText ||
+        lp.hero.badgeText ||
+        lp.hero.imageUrl ||
+        lp.hero.videoUrl
+    )
+  ) {
+    return true;
+  }
+  if (Array.isArray(lp.bentoGrid?.items) && lp.bentoGrid.items.length > 0) return true;
+  if (Array.isArray(lp.sections) && lp.sections.length > 0) return true;
+  if (lp.headline || lp.description) return true;
+  if (typeof lp["Config JSON"] === "string" && lp["Config JSON"].trim().startsWith("{")) return true;
+  return false;
+}
+
+function mirrorFullLpsToAnalytics(
+  currentAnalytics: any,
+  lps: any[],
+  deletedSet?: Set<string>
+): any {
+  const baseAnalytics =
+    currentAnalytics && typeof currentAnalytics === "object" ? { ...currentAnalytics } : {};
+  const existingConfigs =
+    baseAnalytics.configsById && typeof baseAnalytics.configsById === "object"
+      ? { ...baseAnalytics.configsById }
+      : {};
+
+  if (deletedSet && deletedSet.size > 0) {
+    for (const key of Object.keys(existingConfigs)) {
+      const item = existingConfigs[key];
+      if (
+        deletedSet.has(key) ||
+        (item?.id && deletedSet.has(String(item.id))) ||
+        (item?.slug && deletedSet.has(String(item.slug)))
+      ) {
+        delete existingConfigs[key];
+      }
+    }
+  }
+
+  for (const lp of lps || []) {
+    if (!lp || !lp.id || !hasFullLpContentCloud(lp)) continue;
+    if (deletedSet && (deletedSet.has(String(lp.id)) || (lp.slug && deletedSet.has(String(lp.slug))))) {
+      continue;
+    }
+    const cleanSnapshot = { ...lp };
+    delete (cleanSnapshot as any)._serverFetchedAt;
+    delete (cleanSnapshot as any)._embeddedSurvey;
+    delete (cleanSnapshot as any)._embeddedCompany;
+    existingConfigs[String(lp.id)] = cleanSnapshot;
+  }
+
+  return {
+    ...baseAnalytics,
+    configsById: existingConfigs,
+  };
 }
 
 export interface CloudDatabase {
@@ -482,13 +539,19 @@ class CloudStorageService {
       ? payload.landing_pages
       : [];
 
-    // Reconcilia activePreviewPage e landingPage (comum em GAS legado onde landingPages[i] foi resumido)
+    // Reconcilia activePreviewPage, lpConfigs e lpAnalytics.configsById (proteção contra GAS legado < v3.2)
     const extraFullCandidates: any[] = [];
     if (payload.activePreviewPage && typeof payload.activePreviewPage === "object") {
       extraFullCandidates.push(payload.activePreviewPage);
     }
     if (payload.landingPage && typeof payload.landingPage === "object") {
       extraFullCandidates.push(payload.landingPage);
+    }
+    if (payload.lpConfigs && typeof payload.lpConfigs === "object") {
+      extraFullCandidates.push(...Object.values(payload.lpConfigs).filter((v) => v && typeof v === "object"));
+    }
+    if (payload.lpAnalytics?.configsById && typeof payload.lpAnalytics.configsById === "object") {
+      extraFullCandidates.push(...Object.values(payload.lpAnalytics.configsById).filter((v) => v && typeof v === "object"));
     }
 
     const remoteLps = rawRemoteLps.map((item: any) => {
@@ -503,12 +566,13 @@ class CloudStorageService {
         if (!sameId) continue;
         const extraFull = hasFullLpContentCloud(extra);
         const extraTs = getLpTimestampMs(extra);
-        if ((extraFull && !itemFull) || extraTs > itemTs) {
+        if ((extraFull && !itemFull) || (extraFull === itemFull && extraTs > itemTs)) {
           enriched = {
             ...item,
             ...extra,
             visits: Math.max(Number(item.visits || 0), Number(extra.visits || 0)),
             leads: Math.max(Number(item.leads || 0), Number(extra.leads || 0)),
+            status: item.status || extra.status || "Ativa",
           };
         }
       }
@@ -555,6 +619,12 @@ class CloudStorageService {
         getLpTimestampMs(incomingActive) >= getLpTimestampMs(this.db.activePreviewPage))
         ? incomingActive
         : this.db.activePreviewPage;
+
+    const nextLpAnalytics = mirrorFullLpsToAnalytics(
+      { ...(this.db.lpAnalytics || {}), ...(payload.lpAnalytics || {}) },
+      [...mergedLandingPages, ...(nextActivePreviewPage ? [nextActivePreviewPage] : [])],
+      deletedSet
+    );
 
     this.db = {
       ...this.db,
@@ -623,7 +693,7 @@ class CloudStorageService {
           ? payload.funnelTypes
           : this.db.funnelTypes,
       deletedLpIds: Array.from(deletedSet),
-      lpAnalytics: payload.lpAnalytics || this.db.lpAnalytics,
+      lpAnalytics: nextLpAnalytics,
       automationLogs: Array.isArray(payload.automationLogs)
         ? payload.automationLogs
         : this.db.automationLogs,
@@ -1156,18 +1226,24 @@ class CloudStorageService {
         (p.id === normalized.id ||
           (normalized.slug && p.slug === normalized.slug))
     );
+    const updatedList = exists
+      ? list.map((p: any) =>
+          p &&
+          (p.id === normalized.id ||
+            (normalized.slug && p.slug === normalized.slug))
+            ? normalized
+            : p
+        )
+      : [normalized, ...list];
     this.db = {
       ...this.db,
-      landingPages: exists
-        ? list.map((p: any) =>
-            p &&
-            (p.id === normalized.id ||
-              (normalized.slug && p.slug === normalized.slug))
-              ? normalized
-              : p
-          )
-        : [normalized, ...list],
+      landingPages: updatedList,
       activePreviewPage: normalized,
+      lpAnalytics: mirrorFullLpsToAnalytics(
+        this.db.lpAnalytics,
+        updatedList,
+        new Set((this.db.deletedLpIds || []).map(String))
+      ),
     };
 
     this.status.dirtyRevision += 1;
@@ -1334,7 +1410,7 @@ class CloudStorageService {
         if (typeof window === "undefined") return null;
         try {
           const controller = new AbortController();
-          const t = setTimeout(() => controller.abort(), options.preferSheets ? 7500 : 2800);
+          const t = setTimeout(() => controller.abort(), options.preferSheets ? 7500 : 4400);
           const qs = options.preferSheets
             ? `?forceSheets=1&t=${Date.now()}`
             : options.bypassCache
@@ -1349,12 +1425,11 @@ class CloudStorageService {
             const json = await res.json();
             const found = json?.landingPage || json?.page || json;
             if (found && (found.id || found.title || found.hero)) {
-              const m = found.hero?.model || found.heroModel || found.hero_model || "split_image";
+              const m = found.hero?.model || found.heroModel || found.hero_model;
               return {
                 ...found,
-                heroModel: m,
-                hero_model: m,
-                hero: found.hero ? { ...found.hero, model: m } : { model: m },
+                ...(m ? { heroModel: m, hero_model: m } : {}),
+                ...(found.hero ? { hero: { ...found.hero, ...(m ? { model: m } : {}) } } : {}),
                 ...(json?.survey ? { _embeddedSurvey: json.survey } : {}),
               };
             }

@@ -1091,7 +1091,7 @@
     "landing_page": "Landing Page",
     "landingPage": "Landing Page",
     "landingPageId": "",
-    "stage": "Novo Lead",
+    "stage": "Lead/Oportunidade Recebida",
     "classification": "Lead Qualificado",
     "temperature": "Quente",
     "minScore": "MIN",
@@ -1136,6 +1136,18 @@
     "createdAt": "2026-11-25T17:24:23.069Z",
     "lastInteraction": "Agendou Aluno Nota 10 (28/11/2026 09:00)",
     "activities": [
+      {
+        "id": "act_1795702717083_ls7l",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-11-26T14:18:37.081Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      },
       {
         "id": "act_agd_1795648084776",
         "type": "meeting",
@@ -1223,8 +1235,14 @@
       "lastBookingProtocol": "PROT-202611-XJ9A"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z",
-    "owner": "Sem responsável"
+    "updatedAt": "2026-11-30T03:43:19.808Z",
+    "owner": "Tiago Rezeck",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Novo Lead",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-11-26T14:18:37.081Z",
+    "dataTransferencia": "2026-11-26T14:18:37.081Z"
   },
   {
     "id": "lead_1795627454424_ui0fu",
@@ -1282,7 +1300,7 @@
       }
     ],
     "score": 85,
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578902294_ldfok",
@@ -1294,7 +1312,7 @@
     "landing_page": "Landing Page",
     "landingPage": "Landing Page",
     "landingPageId": "",
-    "stage": "Oportunidade",
+    "stage": "Lead/Oportunidade Recebida",
     "classification": "Lead Qualificado",
     "temperature": "Quente",
     "minScore": "MIN",
@@ -1337,6 +1355,18 @@
     "lastInteraction": "Entrou na lista de espera de evento teste",
     "activities": [
       {
+        "id": "act_1795702717083_fmfv",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-11-26T14:18:37.081Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      },
+      {
         "id": "act_wl_1795584409122",
         "type": "note",
         "description": "LISTA DE ESPERA (evento teste): Solicitou aviso quando abrir vaga.",
@@ -1377,7 +1407,14 @@
       "capturedAt": "2026-11-25T03:55:02.294Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z",
+    "pipelineId": "sdr",
+    "owner": "Tiago Rezeck",
+    "previousPipelineId": "prospection",
+    "previousStage": "Oportunidade",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-11-26T14:18:37.081Z",
+    "dataTransferencia": "2026-11-26T14:18:37.081Z"
   },
   {
     "id": "lead_1795578894873_mxvhm",
@@ -1435,7 +1472,7 @@
       }
     ],
     "score": 85,
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578519377_p9ehw",
@@ -1527,7 +1564,7 @@
       "capturedAt": "2026-11-25T03:48:39.377Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578457484_xha9c",
@@ -1613,7 +1650,7 @@
       "capturedAt": "2026-11-25T03:47:37.485Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578457287_20kf3",
@@ -1699,7 +1736,7 @@
       "capturedAt": "2026-11-25T03:47:37.287Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578457087_fxsjn",
@@ -1785,7 +1822,7 @@
       "capturedAt": "2026-11-25T03:47:37.087Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578454335_asjh5",
@@ -1871,7 +1908,7 @@
       "capturedAt": "2026-11-25T03:47:34.335Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578454089_19cmo",
@@ -1957,7 +1994,7 @@
       "capturedAt": "2026-11-25T03:47:34.089Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578452385_fe6jr",
@@ -2043,7 +2080,7 @@
       "capturedAt": "2026-11-25T03:47:32.385Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578452193_9tr31",
@@ -2129,7 +2166,7 @@
       "capturedAt": "2026-11-25T03:47:32.193Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578443443_6s7pg",
@@ -2215,7 +2252,7 @@
       "capturedAt": "2026-11-25T03:47:23.443Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578443243_bvy4v",
@@ -2301,7 +2338,7 @@
       "capturedAt": "2026-11-25T03:47:23.243Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578443057_ir1c0",
@@ -2387,7 +2424,7 @@
       "capturedAt": "2026-11-25T03:47:23.057Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578441321_t6ywo",
@@ -2473,7 +2510,7 @@
       "capturedAt": "2026-11-25T03:47:21.321Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578439069_kbhus",
@@ -2559,7 +2596,7 @@
       "capturedAt": "2026-11-25T03:47:19.069Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578438028_kuxix",
@@ -2645,7 +2682,7 @@
       "capturedAt": "2026-11-25T03:47:18.028Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578437215_joir8",
@@ -2731,7 +2768,7 @@
       "capturedAt": "2026-11-25T03:47:17.215Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578436579_2tndx",
@@ -2817,7 +2854,7 @@
       "capturedAt": "2026-11-25T03:47:16.579Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795578435812_2aif2",
@@ -2903,7 +2940,7 @@
       "capturedAt": "2026-11-25T03:47:15.813Z"
     },
     "pageTitle": "Landing Page",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795402012580_rthdz",
@@ -2983,7 +3020,7 @@
     "dataMovimentacao": "2026-11-23T02:47:41.789Z",
     "dataTransferencia": "2026-11-23T02:47:41.789Z",
     "score": 85,
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795401996615_3s60o",
@@ -3032,7 +3069,7 @@
       }
     ],
     "score": 85,
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795393421685_2um7h",
@@ -3120,7 +3157,7 @@
     "dataMovimentacao": "2026-11-25T23:11:28.683Z",
     "dataTransferencia": "2026-11-25T23:11:28.683Z",
     "score": 85,
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_1795208626342_aaiar",
@@ -3133,7 +3170,7 @@
     "product_id": null,
     "value": 0,
     "pipeline_id": "bdr",
-    "stage": "Leads",
+    "stage": "Lead/Oportunidade Recebida",
     "classification": "Lead",
     "temperature": "Quente",
     "type": "Recorrente",
@@ -3171,6 +3208,18 @@
     "createdAt": "2026-11-20T21:03:46.342Z",
     "activities": [
       {
+        "id": "act_1795702717083_whsg",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-11-26T14:18:37.081Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      },
+      {
         "id": "act_1795208626342",
         "type": "conversion",
         "description": "Capturado via Landing Page Mentoria High-Ticket & CRO",
@@ -3178,7 +3227,14 @@
       }
     ],
     "score": 85,
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z",
+    "pipelineId": "sdr",
+    "owner": "Tiago Rezeck",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-11-26T14:18:37.081Z",
+    "dataTransferencia": "2026-11-26T14:18:37.081Z"
   },
   {
     "id": "lead_lp_1795208469044_ywmy",
@@ -3198,7 +3254,7 @@
     ],
     "createdAt": "20-11-2026-18:01",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_lp_1795208629151_tqgh",
@@ -3218,7 +3274,7 @@
     ],
     "createdAt": "20-11-2026-18:03",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_lp_1795393424794_7t62",
@@ -3238,7 +3294,7 @@
     ],
     "createdAt": "22-11-2026-21:23",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_lp_1795401998398_nqtn",
@@ -3258,7 +3314,7 @@
     ],
     "createdAt": "22-11-2026-23:46",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_lp_1795402014375_6dnt",
@@ -3278,7 +3334,7 @@
     ],
     "createdAt": "22-11-2026-23:46",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_lp_1795578896815_cbex",
@@ -3298,7 +3354,7 @@
     ],
     "createdAt": "25-11-2026-00:54",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   },
   {
     "id": "lead_lp_1795627457829_jfmh",
@@ -3318,6 +3374,169 @@
     ],
     "createdAt": "25-11-2026-14:24",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-25T23:15:06.579Z"
+    "updatedAt": "2026-11-30T03:43:19.808Z"
+  },
+  {
+    "id": "lead_1795983674810_y0g3q",
+    "name": "SISTEKSP MKT",
+    "email": "sisteksp.mkt@gmail.com",
+    "whatsapp": "(33) 33333-3333",
+    "company": "SISTEKSP MKT (LP: Mentoria High-Ticket & CRO)",
+    "source": "direto",
+    "landing_page": "Mentoria High-Ticket & CRO",
+    "product_id": null,
+    "value": 0,
+    "pipeline_id": "sdr",
+    "stage": "Lead/Oportunidade Recebida",
+    "classification": "Lead",
+    "temperature": "Quente",
+    "type": "Inbound",
+    "tags": [
+      "direto",
+      "inbound",
+      "comet-lp"
+    ],
+    "lpVisits": 1,
+    "isCustomer": false,
+    "isRecurring": false,
+    "isTest": false,
+    "metadata": {
+      "capturedVia": "COMET High-Conversion Engine",
+      "source": "direto",
+      "utm": {
+        "utm_source": "Direto",
+        "src": "direto"
+      },
+      "answers": {},
+      "tracking": {
+        "src": "direto",
+        "utm_source": "Direto",
+        "capturedAt": "2026-11-29T20:20:53.182Z",
+        "referrer": ""
+      },
+      "pageTitle": "Mentoria High-Ticket & CRO",
+      "capturedAt": "2026-11-29T20:21:14.452Z",
+      "lpVisits": 1,
+      "isCustomer": false,
+      "isRecurring": false,
+      "isTest": false
+    },
+    "pipelineId": "sdr",
+    "owner": "Sem responsável",
+    "landingPage": "Mentoria High-Ticket & CRO",
+    "createdAt": "2026-11-29T20:21:14.812Z",
+    "activities": [
+      {
+        "id": "act_1795983674812",
+        "type": "conversion",
+        "description": "Capturado via Landing Page Mentoria High-Ticket & CRO (Funil: sdr · Responsável: Sem responsável)",
+        "timestamp": "2026-11-29T20:21:14.812Z"
+      }
+    ],
+    "pageTitle": "Mentoria High-Ticket & CRO",
+    "score": 85,
+    "updatedAt": "2026-11-30T03:43:19.808Z"
+  },
+  {
+    "id": "lead_1795968631133_poecv",
+    "name": "Maria das dores",
+    "email": "fydr@gmail.com",
+    "whatsapp": "(22) 22222-2222",
+    "company": "Maria das dores (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "source": "whatsapp",
+    "landing_page": "Aceleração CRO • Curso Online & Formação Profissional",
+    "product_id": null,
+    "value": 0,
+    "pipeline_id": "sdr",
+    "stage": "Contato",
+    "classification": "Lead",
+    "temperature": "Quente",
+    "type": "Recorrente",
+    "tags": [
+      "whatsapp",
+      "inbound",
+      "comet-lp",
+      "recorrência"
+    ],
+    "lpVisits": 3,
+    "isCustomer": false,
+    "isRecurring": true,
+    "isTest": false,
+    "metadata": {
+      "capturedVia": "COMET High-Conversion Engine",
+      "source": "whatsapp",
+      "utm": {
+        "utm_source": "WhatsApp",
+        "src": "whatsapp"
+      },
+      "answers": {},
+      "tracking": {
+        "src": "whatsapp",
+        "utm_source": "WhatsApp",
+        "capturedAt": "2026-11-29T16:09:56.555Z",
+        "referrer": ""
+      },
+      "pageTitle": "Aceleração CRO • Curso Online & Formação Profissional",
+      "capturedAt": "2026-11-29T16:10:30.212Z",
+      "lpVisits": 3,
+      "isCustomer": false,
+      "isRecurring": true,
+      "isTest": false
+    },
+    "pipelineId": "sdr",
+    "owner": "Sem responsável",
+    "landingPage": "Aceleração CRO • Curso Online & Formação Profissional",
+    "createdAt": "2026-11-29T16:10:31.134Z",
+    "activities": [
+      {
+        "id": "act_1795968631134",
+        "type": "conversion",
+        "description": "Capturado via Landing Page Aceleração CRO • Curso Online & Formação Profissional (Funil: sdr · Responsável: Sem responsável)",
+        "timestamp": "2026-11-29T16:10:31.134Z"
+      }
+    ],
+    "pageTitle": "Aceleração CRO • Curso Online & Formação Profissional",
+    "score": 85,
+    "updatedAt": "2026-11-30T03:43:19.808Z"
+  },
+  {
+    "id": "lead_lp_1795968638362_q9z6",
+    "name": "Maria das dores",
+    "company": "Maria das dores (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "email": "fydr@gmail.com",
+    "whatsapp": "(22) 22222-2222",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "whatsapp",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "29-11-2026-13:10",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-11-30T03:43:19.808Z"
+  },
+  {
+    "id": "lead_lp_1795983678386_1smr",
+    "name": "SISTEKSP MKT",
+    "company": "SISTEKSP MKT (LP: Mentoria High-Ticket & CRO)",
+    "email": "sisteksp.mkt@gmail.com",
+    "whatsapp": "(33) 33333-3333",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "direto",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Mentoria High-Ticket & CRO"
+    ],
+    "createdAt": "29-11-2026-17:21",
+    "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
+    "updatedAt": "2026-11-30T03:43:19.808Z"
   }
 ]

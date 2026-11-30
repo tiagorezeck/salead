@@ -331,8 +331,23 @@ function isCorruptedLeadRowAsLp(sp: any): boolean {
 function hasFullLpContentServer(p: any): boolean {
   if (!p || typeof p !== "object") return false;
   if (p.externalUrl || p.external_url || p.type === "URL Externa" || p.template === "External") return true;
-  if (p.hero && typeof p.hero === "object" && (p.hero.headline || p.hero.ctaText || p.hero.model)) return true;
+  if (
+    p.hero &&
+    typeof p.hero === "object" &&
+    Boolean(
+      p.hero.headline ||
+        p.hero.subheadline ||
+        p.hero.ctaText ||
+        p.hero.badgeText ||
+        p.hero.imageUrl ||
+        p.hero.videoUrl
+    )
+  ) {
+    return true;
+  }
   if (Array.isArray(p.bentoGrid?.items) && p.bentoGrid.items.length > 0) return true;
+  if (Array.isArray(p.sections) && p.sections.length > 0) return true;
+  if (p.headline || p.description) return true;
   if (typeof p["Config JSON"] === "string" && p["Config JSON"].trim().startsWith("{")) return true;
   return false;
 }
@@ -385,23 +400,30 @@ function normalizeLpServer(raw: any): any {
     try { parsedConfig = JSON.parse(rawConfigSource); } catch {}
   }
   const merged = { ...parsedConfig, ...raw };
+  const rawHeroHasContent =
+    raw.hero &&
+    typeof raw.hero === "object" &&
+    Boolean(raw.hero.headline || raw.hero.subheadline || raw.hero.ctaText || raw.hero.imageUrl || raw.hero.videoUrl);
+  const parsedHeroHasContent =
+    parsedConfig.hero &&
+    typeof parsedConfig.hero === "object" &&
+    Boolean(parsedConfig.hero.headline || parsedConfig.hero.subheadline || parsedConfig.hero.ctaText || parsedConfig.hero.imageUrl || parsedConfig.hero.videoUrl);
   const mergedHero =
-    parsedConfig.hero || raw.hero
-      ? { ...(parsedConfig.hero || {}), ...(raw.hero || {}) }
-      : undefined;
-  const model =
-    mergedHero?.model ||
+    parsedHeroHasContent || rawHeroHasContent
+      ? { ...(parsedConfig.hero || {}), ...(rawHeroHasContent ? raw.hero : {}) }
+      : (parsedConfig.hero || raw.hero ? { ...(parsedConfig.hero || {}), ...(raw.hero || {}) } : undefined);
+  const explicitModel =
+    (rawHeroHasContent ? raw.hero?.model : undefined) ||
+    (parsedHeroHasContent ? parsedConfig.hero?.model : undefined) ||
     merged.heroModel ||
     merged.hero_model ||
-    parsedConfig.hero?.model ||
-    parsedConfig.heroModel ||
-    "split_image";
+    mergedHero?.model ||
+    parsedConfig.heroModel;
   const ts = merged.updatedAt || merged.updated_at || "";
   return {
     ...merged,
-    heroModel: model,
-    hero_model: model,
-    hero: mergedHero ? { ...mergedHero, model } : undefined,
+    ...(explicitModel ? { heroModel: explicitModel, hero_model: explicitModel } : {}),
+    ...(mergedHero ? { hero: { ...mergedHero, ...(explicitModel ? { model: explicitModel } : {}) } } : {}),
     ...(ts ? { updatedAt: ts, updated_at: ts } : {}),
   };
 }
@@ -586,12 +608,50 @@ export async function fetchCloudDbFromGasServer(force = false): Promise<any | nu
   return cloudDbInflight;
 }
 
+function collectExtraLpConfigsFromPayload(payload: any): any[] {
+  if (!payload || typeof payload !== "object") return [];
+  const root = payload.data && typeof payload.data === "object" && !Array.isArray(payload.leads) ? payload.data : payload;
+  const extras: any[] = [];
+  if (root.activePreviewPage && typeof root.activePreviewPage === "object") extras.push(root.activePreviewPage);
+  if (root.landingPage && typeof root.landingPage === "object") extras.push(root.landingPage);
+  if (root.lpConfigs && typeof root.lpConfigs === "object") {
+    for (const val of Object.values(root.lpConfigs)) {
+      if (val && typeof val === "object") extras.push(val);
+    }
+  }
+  if (root.lpAnalytics?.configsById && typeof root.lpAnalytics.configsById === "object") {
+    for (const val of Object.values(root.lpAnalytics.configsById)) {
+      if (val && typeof val === "object") extras.push(val);
+    }
+  }
+  return extras;
+}
+
 export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pagesCount: number } {
   if (!driveData || typeof driveData !== "object") return { leadsCount: 0, pagesCount: 0 };
 
-  const rawLeads = Array.isArray(driveData.leads) ? driveData.leads : (Array.isArray(driveData.data?.leads) ? driveData.data.leads : []);
-  const rawLpLeads = Array.isArray(driveData.leads_landing_pages) ? driveData.leads_landing_pages : (Array.isArray(driveData.data?.leads_landing_pages) ? driveData.data.leads_landing_pages : []);
-  const rawLps = Array.isArray(driveData.landingPages) ? driveData.landingPages : (Array.isArray(driveData.data?.landingPages) ? driveData.data.landingPages : (Array.isArray(driveData.landing_pages) ? driveData.landing_pages : []));
+  const rootPayload = driveData.data && typeof driveData.data === "object" && !Array.isArray(driveData.leads)
+    ? driveData.data
+    : driveData;
+
+  const rawLeads = Array.isArray(rootPayload.leads) ? rootPayload.leads : [];
+  const rawLpLeads = Array.isArray(rootPayload.leads_landing_pages) ? rootPayload.leads_landing_pages : [];
+  const rawLps = Array.isArray(rootPayload.landingPages)
+    ? rootPayload.landingPages
+    : (Array.isArray(rootPayload.landing_pages) ? rootPayload.landing_pages : []);
+
+  if (Array.isArray(rootPayload.surveys) && rootPayload.surveys.length > 0) {
+    rootPayload.surveys.forEach((s: any) => {
+      if (s && s.id) publicLpSurveyCache.set(String(s.id), s);
+    });
+    try {
+      const currentSurveys = readStoredSurveys();
+      const sMap = new Map<string, any>();
+      currentSurveys.forEach((s: any) => { if (s?.id) sMap.set(String(s.id), s); });
+      rootPayload.surveys.forEach((s: any) => { if (s?.id) sMap.set(String(s.id), { ...(sMap.get(String(s.id)) || {}), ...s }); });
+      writeStoredSurveys(Array.from(sMap.values()));
+    } catch {}
+  }
 
   let updatedLeadsCount = 0;
   if (rawLeads.length > 0 || rawLpLeads.length > 0) {
@@ -637,8 +697,14 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
     updatedLeadsCount = mergedList.length;
   }
 
+  const deletedSet = new Set<string>(
+    Array.isArray(rootPayload.deletedLpIds) ? rootPayload.deletedLpIds.map(String) : []
+  );
+  const extraFullConfigs = collectExtraLpConfigsFromPayload(rootPayload);
+  const allIncomingLps = [...rawLps, ...extraFullConfigs];
+
   let updatedPagesCount = 0;
-  if (rawLps.length > 0) {
+  if (allIncomingLps.length > 0) {
     const currentPages = readStoredLandingPages();
     const pageMap = new Map<string, any>();
     currentPages.forEach(p => {
@@ -647,41 +713,74 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
       if (p.slug) pageMap.set(`slug:${p.slug}`, p);
     });
 
-    rawLps.forEach((rawSp: any) => {
+    allIncomingLps.forEach((rawSp: any) => {
       if (!rawSp || isCorruptedLeadRowAsLp(rawSp)) return;
       const sp = normalizeLpServer(rawSp);
-      const id = String(sp.id || sp.ID || `lp_${Date.now()}`);
+      const id = String(sp.id || sp.ID || "");
       const slug = String(sp.slug || sp.Slug || "");
-      const existing = pageMap.get(id) || (slug ? pageMap.get(`slug:${slug}`) : null);
+      if (!id && !slug) return;
+      if ((id && deletedSet.has(id)) || (slug && deletedSet.has(slug))) return;
+
+      const existing = (id ? pageMap.get(id) : null) || (slug ? pageMap.get(`slug:${slug}`) : null);
 
       const existingTime = getLpTimestampMs(existing);
       const spTime = getLpTimestampMs(sp);
-      const spHasHero = Boolean(sp.hero && (sp.hero.headline || sp.hero.model));
-      const existingHasHero = Boolean(existing?.hero && (existing.hero.headline || existing.hero.model));
+      const spHasFull = hasFullLpContentServer(sp);
+      const existingHasFull = hasFullLpContentServer(existing);
+      const existingModel = existing?.hero?.model || existing?.heroModel || existing?.hero_model || "split_image";
+      const spModel = sp?.hero?.model || sp?.heroModel || sp?.hero_model || "split_image";
 
-      // Preserva sempre a versão mais recente (NUNCA regride um Hero Model editado nem falsifica updated_at = now!)
+      // REGRA DE OURO: NUNCA rebaixa uma LP completa no servidor para uma linha resumo sem conteúdo do Sheets legado!
       const useExistingAsPrimary = Boolean(
-        existing && (existingTime > spTime || (existingTime === spTime && existingHasHero && !spHasHero))
+        existing && (
+          (existingHasFull && !spHasFull) ||
+          (existingHasFull === spHasFull && (
+            existingTime > spTime ||
+            (existingTime === spTime && existingModel !== "split_image" && spModel === "split_image")
+          ))
+        )
       );
 
       const primary = useExistingAsPrimary ? existing : sp;
       const secondary = useExistingAsPrimary ? sp : (existing || {});
-      const chosenHeroModel = primary.hero?.model || primary.heroModel || secondary.hero?.model || secondary.heroModel || "split_image";
+      const chosenHeroModel =
+        (primary.hero?.model || primary.heroModel || primary.hero_model) ||
+        (secondary.hero?.model || secondary.heroModel || secondary.hero_model) ||
+        "split_image";
       const canonicalTs = primary.updatedAt || primary.updated_at || secondary.updatedAt || secondary.updated_at || "";
 
       const mergedPage = {
         ...secondary,
         ...primary,
-        id: existing?.id || id,
+        id: existing?.id || id || slug,
         name: primary.name || primary.title || secondary.name || secondary.title || "Landing Page",
         title: primary.title || primary.name || secondary.title || secondary.name || "Landing Page",
         slug: slug || existing?.slug || "",
         heroModel: chosenHeroModel,
-        hero: (primary.hero || secondary.hero) ? { ...(secondary.hero || {}), ...(primary.hero || {}), model: chosenHeroModel } : { model: chosenHeroModel },
+        hero_model: chosenHeroModel,
+        ...(primary.hero || secondary.hero
+          ? { hero: { ...(secondary.hero || {}), ...(primary.hero || {}), model: chosenHeroModel } }
+          : {}),
+        bentoGrid: primary.bentoGrid || secondary.bentoGrid,
+        testimonials: primary.testimonials || secondary.testimonials,
+        formSection: primary.formSection || secondary.formSection,
+        photoGrid: primary.photoGrid || secondary.photoGrid,
+        quiz: primary.quiz || secondary.quiz,
+        faq: primary.faq || secondary.faq,
+        visibility: primary.visibility || secondary.visibility,
+        sectionOrder: primary.sectionOrder || secondary.sectionOrder,
+        customElementStyles: primary.customElementStyles || secondary.customElementStyles,
+        floatingImages: primary.floatingImages || secondary.floatingImages,
+        headerNav: primary.headerNav || secondary.headerNav,
+        theme: primary.theme || secondary.theme,
+        accentColor: primary.accentColor || secondary.accentColor,
+        surveyId: primary.surveyId !== undefined ? primary.surveyId : secondary.surveyId,
+        agendaEventId: primary.agendaEventId !== undefined ? primary.agendaEventId : secondary.agendaEventId,
+        agendaEventSlug: primary.agendaEventSlug !== undefined ? primary.agendaEventSlug : secondary.agendaEventSlug,
         visits: Math.max(Number(sp.visits || sp["Visitas"] || 0), Number(existing?.visits || 0)),
         leads: Math.max(Number(sp.leads || sp["Leads"] || 0), Number(existing?.leads || 0)),
         conv: Number(primary.conv || sp["Conversão %"] || existing?.conv) || 0,
-        status: primary.status || sp["Status"] || existing?.status || "Ativa",
+        status: sp["Status"] || primary.status || sp.status || existing?.status || "Ativa",
         ...(canonicalTs ? { updatedAt: canonicalTs, updated_at: canonicalTs } : {}),
       };
       pageMap.set(mergedPage.id, mergedPage);
@@ -778,7 +877,40 @@ export async function forwardSurveyResponseToGoogleSheetsServer(responsePayload:
 const previewPagesStore = new Map<string, any>();
 const publicLpSurveyCache = new Map<string, any>();
 const publicLpRevalidateInflight = new Map<string, Promise<any | null>>();
+const publicLpColdInflight = new Map<string, Promise<{ page: any; survey: any | null } | null>>();
 let lastSavedPreviewPage: any = null;
+let bootPrewarmStarted = false;
+
+export function warmPublicLpCacheOnBoot(): void {
+  if (bootPrewarmStarted) return;
+  bootPrewarmStarted = true;
+  try {
+    const diskLps = readStoredLandingPages();
+    for (const p of diskLps) {
+      if (!p) continue;
+      if (p.id) previewPagesStore.set(p.id, p);
+      if (p.slug) {
+        previewPagesStore.set(p.slug, p);
+        previewPagesStore.set(normalizeSlugServer(p.slug), p);
+      }
+      if (p.previewToken) previewPagesStore.set(p.previewToken, p);
+    }
+    const diskSurveys = readStoredSurveys();
+    for (const s of diskSurveys) {
+      if (s?.id) publicLpSurveyCache.set(String(s.id), s);
+    }
+  } catch {}
+
+  if (!process.env.VERCEL) {
+    setTimeout(() => {
+      fetchCloudDbFromGasServer(false)
+        .then((db) => {
+          if (db) syncDriveDataToDisk(db);
+        })
+        .catch(() => {});
+    }, 500);
+  }
+}
 
 function cachePageEverywhereServer(winner: any, linkedSurvey?: any) {
   if (!winner || (!winner.id && !winner.slug)) return;
@@ -794,6 +926,10 @@ function cachePageEverywhereServer(winner: any, linkedSurvey?: any) {
   }
   try {
     const diskList = readStoredLandingPages();
+    const existing = diskList.find((p) => p && (p.id === stamped.id || (stamped.slug && p.slug === stamped.slug)));
+    if (existing && hasFullLpContentServer(existing) && !hasFullLpContentServer(stamped)) {
+      return;
+    }
     const updated = [
       stamped,
       ...diskList.filter((p) => p && p.id !== stamped.id && (!stamped.slug || p.slug !== stamped.slug)),
@@ -821,61 +957,99 @@ async function fetchSinglePublicLpFromGasServer(
 
   const normId = rawId.trim().toLowerCase();
   const slugId = normalizeSlugServer(rawId);
+  const inflightKey = `${slugId || normId}:${options.forceNoCache ? "nc" : "ca"}`;
+  const existingInflight = publicLpColdInflight.get(inflightKey);
+  if (existingInflight) return existingInflight;
+
   const matchesTarget = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
 
-  try {
-    const urlObj = new URL(webappUrl);
-    urlObj.searchParams.set("action", "GET_PUBLIC_LP");
-    urlObj.searchParams.set("id", rawId);
-    urlObj.searchParams.set("slug", rawId);
-    urlObj.searchParams.set("lpId", rawId);
-    if (options.forceNoCache) {
-      urlObj.searchParams.set("nocache", "1");
-    }
-    urlObj.searchParams.set("t", Date.now().toString());
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 2600);
-    const gasRes = await fetch(urlObj.toString(), {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    const text = await gasRes.text();
-    if (!text || text.trim().startsWith("<")) return null;
+  const run = (async () => {
+    try {
+      const urlObj = new URL(webappUrl);
+      urlObj.searchParams.set("action", "GET_PUBLIC_LP");
+      urlObj.searchParams.set("id", rawId);
+      urlObj.searchParams.set("slug", rawId);
+      urlObj.searchParams.set("lpId", rawId);
+      if (options.forceNoCache) {
+        urlObj.searchParams.set("nocache", "1");
+      }
+      urlObj.searchParams.set("t", Date.now().toString());
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 4600);
+      const gasRes = await fetch(urlObj.toString(), {
+        method: "GET",
+        redirect: "follow",
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      const text = await gasRes.text();
+      if (!text || text.trim().startsWith("<")) return null;
 
-    const parsed = JSON.parse(text);
-    const rawPool: any[] = [];
-    for (const item of [
-      parsed?.landingPage,
-      parsed?.lp,
-      parsed?.page,
-      parsed?.activePreviewPage,
-      parsed?.data?.landingPage,
-      parsed?.data?.activePreviewPage,
-    ]) {
-      if (item && typeof item === "object") rawPool.push(item);
-    }
-    for (const arr of [
-      parsed?.landingPages,
-      parsed?.landing_pages,
-      parsed?.data?.landingPages,
-      parsed?.data?.landing_pages,
-    ]) {
-      if (Array.isArray(arr)) rawPool.push(...arr);
-    }
-    const matchedCloudList = rawPool.filter(matchesTarget);
-    if (matchedCloudList.length === 0) return null;
+      const parsed = JSON.parse(text);
+      const payloadRoot =
+        parsed?.data && typeof parsed.data === "object" && !Array.isArray(parsed.leads)
+          ? parsed.data
+          : parsed;
 
-    const winner = pickBestNormalizedLpServer(matchedCloudList);
-    if (!winner) return null;
+      // Se o Apps Script for legado (< v3.2), GET_PUBLIC_LP retorna o dump completo do banco:
+      // aproveitamos esse mesmo retorno para aquecer cloudDbCache + disco + configsById de uma só vez!
+      if (
+        payloadRoot &&
+        (Array.isArray(payloadRoot.landingPages) || Array.isArray(payloadRoot.landing_pages))
+      ) {
+        cloudDbCache = { data: payloadRoot, fetchedAt: Date.now() };
+        try { syncDriveDataToDisk(payloadRoot); } catch {}
+      }
 
-    const linkedSurvey = parsed?.survey || resolveLinkedSurveyServer(winner);
-    cachePageEverywhereServer(winner, linkedSurvey);
-    return { page: winner, survey: linkedSurvey };
-  } catch {
-    return null;
-  }
+      const rawPool: any[] = [];
+      for (const item of [
+        parsed?.landingPage,
+        parsed?.lp,
+        parsed?.page,
+        parsed?.activePreviewPage,
+        parsed?.data?.landingPage,
+        parsed?.data?.activePreviewPage,
+      ]) {
+        if (item && typeof item === "object") rawPool.push(item);
+      }
+      for (const extra of collectExtraLpConfigsFromPayload(parsed)) {
+        rawPool.push(extra);
+      }
+      for (const arr of [
+        parsed?.landingPages,
+        parsed?.landing_pages,
+        parsed?.data?.landingPages,
+        parsed?.data?.landing_pages,
+      ]) {
+        if (Array.isArray(arr)) rawPool.push(...arr);
+      }
+
+      const matchedCloudList = rawPool.filter(matchesTarget);
+      if (matchedCloudList.length === 0) return null;
+
+      const winner = pickBestNormalizedLpServer(matchedCloudList);
+      if (!winner) return null;
+
+      let linkedSurvey = parsed?.survey || resolveLinkedSurveyServer(winner);
+      if (!linkedSurvey && winner?.surveyId && Array.isArray(payloadRoot?.surveys)) {
+        linkedSurvey =
+          payloadRoot.surveys.find(
+            (s: any) => s && (s.id === winner.surveyId || s.slug === winner.surveyId)
+          ) || null;
+      }
+      if (hasFullLpContentServer(winner)) {
+        cachePageEverywhereServer(winner, linkedSurvey);
+      }
+      return { page: winner, survey: linkedSurvey };
+    } catch {
+      return null;
+    } finally {
+      publicLpColdInflight.delete(inflightKey);
+    }
+  })();
+
+  publicLpColdInflight.set(inflightKey, run);
+  return run;
 }
 
 function revalidatePublicLpInBackground(rawId: string) {
@@ -891,7 +1065,7 @@ function revalidatePublicLpInBackground(rawId: string) {
 }
 
 // Unified resolver: busca na memória, disco e nuvem com Stale-While-Revalidate (SWR < 50ms)
-export async function findLandingPageAnywhere(tokenOrId: string, options?: { bypassCache?: boolean; forceSheets?: boolean }): Promise<any | null> {
+export async function findLandingPageAnywhere(tokenOrId: string, options?: { bypassCache?: boolean; forceSheets?: boolean; skipSingleGasFetch?: boolean }): Promise<any | null> {
   if (!tokenOrId) return null;
   const rawId = tokenOrId.trim();
   const normId = rawId.toLowerCase();
@@ -923,23 +1097,23 @@ export async function findLandingPageAnywhere(tokenOrId: string, options?: { byp
     return localWinner;
   }
 
-  // 2. Cache Miss no servidor: busca rápida unitária no GAS (CacheService / Índice O(1) do Drive)
-  const gasSingle = await fetchSinglePublicLpFromGasServer(rawId, {
-    forceNoCache: forceSheets,
-    timeoutMs: 2600,
-  });
-  if (gasSingle?.page) {
-    return gasSingle.page;
+  // 2. Cache Miss no servidor: busca rápida unitária no GAS (apenas se ainda não tentada)
+  if (!options?.skipSingleGasFetch) {
+    const gasSingle = await fetchSinglePublicLpFromGasServer(rawId, {
+      forceNoCache: forceSheets,
+      timeoutMs: 4600,
+    });
+    if (gasSingle?.page && hasFullLpContentServer(gasSingle.page)) {
+      return gasSingle.page;
+    }
   }
 
-  // 3. Fallback DB nuvem (com cache curto em RAM do servidor)
-  const cloudDb = await fetchCloudDbFromGasServer(false).catch(() => null);
+  // 3. Fallback DB nuvem (apenas lê cloudDbCache se já aquecido, ou busca caso não tenha tentado GAS ainda)
+  const cloudDb = (cloudDbCache?.data) || (!options?.skipSingleGasFetch ? await fetchCloudDbFromGasServer(false).catch(() => null) : null);
   const cloudMatched: any[] = [];
   if (cloudDb) {
     const deletedSet = new Set(Array.isArray(cloudDb.deletedLpIds) ? cloudDb.deletedLpIds.map(String) : []);
-    const cloudCandidates: any[] = [];
-    if (cloudDb.landingPage) cloudCandidates.push(cloudDb.landingPage);
-    if (cloudDb.activePreviewPage) cloudCandidates.push(cloudDb.activePreviewPage);
+    const cloudCandidates: any[] = [...collectExtraLpConfigsFromPayload(cloudDb)];
     if (Array.isArray(cloudDb.landingPages)) cloudCandidates.push(...cloudDb.landingPages);
     if (Array.isArray(cloudDb.landing_pages)) cloudCandidates.push(...cloudDb.landing_pages);
     cloudCandidates.forEach((p) => {
@@ -951,7 +1125,9 @@ export async function findLandingPageAnywhere(tokenOrId: string, options?: { byp
 
   const winner = pickBestNormalizedLpServer([...localCandidates, ...cloudMatched]);
   if (winner) {
-    cachePageEverywhereServer(winner);
+    if (hasFullLpContentServer(winner)) {
+      cachePageEverywhereServer(winner);
+    }
     return winner;
   }
 
@@ -1305,7 +1481,7 @@ cometLpRouter.get("/api/pages/preview/:tokenOrId", async (req, res) => {
   return res.status(404).json({ error: "Preview page not found" });
 });
 
-// Public dedicated LP resolution endpoint (SWR: < 15ms warm, <= 2.6s cold via GAS CacheService)
+// Public dedicated LP resolution endpoint (SWR: < 15ms warm, <= 4.6s cold via GAS CacheService)
 cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
   const { tokenOrId } = req.params;
   if (!tokenOrId) {
@@ -1342,12 +1518,12 @@ cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
     });
   }
 
-  // 1. Cache Miss no servidor (ou forceSheets=1): consulta direta rápida ao Apps Script (com CacheService ativo!)
+  // 1. Cache Miss no servidor (ou forceSheets=1): única consulta deduplicada ao Apps Script
   const gasResult = await fetchSinglePublicLpFromGasServer(rawId, {
     forceNoCache: forceSheets,
-    timeoutMs: forceSheets ? 7500 : 2600,
+    timeoutMs: forceSheets ? 7500 : 4600,
   });
-  if (gasResult?.page) {
+  if (gasResult?.page && (hasFullLpContentServer(gasResult.page) || !localWinner)) {
     const mergedWinner = pickBestNormalizedLpServer([
       ...(localWinner ? [localWinner] : []),
       gasResult.page,
@@ -1361,8 +1537,8 @@ cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
     });
   }
 
-  // 2. Fallback final (DB em memória do servidor ou presets)
-  const page = await findLandingPageAnywhere(rawId, { bypassCache: false, forceSheets: false });
+  // 2. Fallback final (sem duplicar chamada GAS já tentada no passo 1)
+  const page = await findLandingPageAnywhere(rawId, { bypassCache: false, forceSheets: false, skipSingleGasFetch: true });
   if (page) {
     return res.json({
       success: true,
@@ -2619,40 +2795,74 @@ Retorne um JSON com:
 // PERSISTENT LANDING PAGES REST API (SERVER-SIDE DATABASE + FILE BACKED)
 // ============================================================================
 
-// GET all landing pages
-cometLpRouter.get("/api/landing-pages", async (_req, res) => {
+// GET all landing pages (SWR ultrarrápido: entrega cache RAM/disco imediato e protege LPs completas)
+cometLpRouter.get("/api/landing-pages", async (req, res) => {
   try {
-    const cloudDb = await fetchCloudDbFromGasServer().catch(() => null);
+    const forceRefresh = req.query.refresh === "1" || req.query.nocache === "1";
+    const diskPages = readStoredLandingPages().map(normalizeLpServer);
+    const cacheAgeMs = cloudDbCache ? Date.now() - cloudDbCache.fetchedAt : Infinity;
+
+    let cloudDb: any = cloudDbCache?.data || null;
+    if (forceRefresh || (diskPages.length === 0 && !cloudDb)) {
+      cloudDb = await fetchCloudDbFromGasServer(forceRefresh).catch(() => null);
+      if (cloudDb) syncDriveDataToDisk(cloudDb);
+    } else if (cacheAgeMs > 12000) {
+      fetchCloudDbFromGasServer(false)
+        .then((db) => {
+          if (db) syncDriveDataToDisk(db);
+        })
+        .catch(() => {});
+    }
+
     const deletedSet = new Set(Array.isArray(cloudDb?.deletedLpIds) ? cloudDb.deletedLpIds.map(String) : []);
     let pages: any[] = [];
     let storedLeads: any[] = [];
 
     if (cloudDb && Array.isArray(cloudDb.landingPages)) {
-      const diskPages = readStoredLandingPages();
-      const diskMap = new Map<string, any>();
+      const mergedMap = new Map<string, any>();
       diskPages.forEach((dp: any) => {
-        if (dp?.id) diskMap.set(String(dp.id), dp);
+        if (dp?.id && !deletedSet.has(String(dp.id)) && !(dp.slug && deletedSet.has(String(dp.slug)))) {
+          mergedMap.set(String(dp.id), dp);
+        }
       });
 
-      pages = cloudDb.landingPages
-        .filter(
-          (p: any) =>
-            p &&
-            !isCorruptedLeadRowAsLp(p) &&
-            !deletedSet.has(String(p.id || "")) &&
-            !(p.slug && deletedSet.has(String(p.slug)))
-        )
-        .map((p: any) => {
-          const normRemote = normalizeLpServer(p);
-          const localMatch = normRemote.id ? diskMap.get(String(normRemote.id)) : null;
-          if (localMatch && getLpTimestampMs(localMatch) > getLpTimestampMs(normRemote)) {
-            return normalizeLpServer(localMatch);
+      const remoteCandidates = [
+        ...(Array.isArray(cloudDb.landingPages) ? cloudDb.landingPages : []),
+        ...collectExtraLpConfigsFromPayload(cloudDb),
+      ];
+
+      for (const p of remoteCandidates) {
+        if (
+          !p ||
+          isCorruptedLeadRowAsLp(p) ||
+          deletedSet.has(String(p.id || "")) ||
+          (p.slug && deletedSet.has(String(p.slug)))
+        ) {
+          continue;
+        }
+        const normRemote = normalizeLpServer(p);
+        const key = String(normRemote.id || normRemote.slug || "");
+        if (!key) continue;
+        const localMatch = mergedMap.get(key);
+        if (!localMatch) {
+          mergedMap.set(key, normRemote);
+        } else {
+          const best = pickBestNormalizedLpServer([localMatch, normRemote]);
+          if (best) {
+            mergedMap.set(key, {
+              ...best,
+              visits: Math.max(Number(normRemote.visits || 0), Number(localMatch.visits || 0)),
+              leads: Math.max(Number(normRemote.leads || 0), Number(localMatch.leads || 0)),
+              status: normRemote.status || localMatch.status || "Ativa",
+            });
           }
-          return normRemote;
-        });
+        }
+      }
+
+      pages = Array.from(mergedMap.values());
       storedLeads = [...(cloudDb.leads || []), ...(cloudDb.leads_landing_pages || [])];
     } else {
-      pages = readStoredLandingPages().map(normalizeLpServer);
+      pages = diskPages;
       storedLeads = readStoredLeads();
     }
 

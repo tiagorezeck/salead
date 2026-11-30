@@ -704,14 +704,28 @@ function getLpTsDrive(p: any): number {
 
 function hasFullLpContentDrive(p: any): boolean {
   if (!p || typeof p !== "object") return false;
-  if (p.externalUrl && (p.type === "URL Externa" || p.template === "External" || p.isExternal)) {
+  if (p.externalUrl || p.external_url || p.type === "URL Externa" || p.template === "External" || p.isExternal) {
     return true;
   }
-  return Boolean(
+  if (
     p.hero &&
-      typeof p.hero === "object" &&
-      (p.hero.headline || p.hero.subheadline || Object.keys(p.hero).length > 1)
-  );
+    typeof p.hero === "object" &&
+    Boolean(
+      p.hero.headline ||
+        p.hero.subheadline ||
+        p.hero.ctaText ||
+        p.hero.badgeText ||
+        p.hero.imageUrl ||
+        p.hero.videoUrl
+    )
+  ) {
+    return true;
+  }
+  if (Array.isArray(p.bentoGrid?.items) && p.bentoGrid.items.length > 0) return true;
+  if (Array.isArray(p.sections) && p.sections.length > 0) return true;
+  if (p.headline || p.description) return true;
+  if (typeof p["Config JSON"] === "string" && p["Config JSON"].trim().startsWith("{")) return true;
+  return false;
 }
 
 // LEITURA DIRETA DE LANDING PAGE PÚBLICA DIRETO DO GOOGLE SHEETS / DRIVE (Zero-LocalStorage)
@@ -729,23 +743,30 @@ export const fetchPublicLpFromDrive = async (
     if (!raw || typeof raw !== "object") return raw;
     const parsedConfig = parseMultiColumnConfigJsonDrive(raw);
     const merged = { ...parsedConfig, ...raw };
+    const rawHeroHasContent =
+      raw.hero &&
+      typeof raw.hero === "object" &&
+      Boolean(raw.hero.headline || raw.hero.subheadline || raw.hero.ctaText || raw.hero.imageUrl || raw.hero.videoUrl);
+    const parsedHeroHasContent =
+      parsedConfig.hero &&
+      typeof parsedConfig.hero === "object" &&
+      Boolean(parsedConfig.hero.headline || parsedConfig.hero.subheadline || parsedConfig.hero.ctaText || parsedConfig.hero.imageUrl || parsedConfig.hero.videoUrl);
     const mergedHero =
-      parsedConfig.hero || raw.hero
-        ? { ...(parsedConfig.hero || {}), ...(raw.hero || {}) }
-        : undefined;
-    const model =
-      mergedHero?.model ||
+      parsedHeroHasContent || rawHeroHasContent
+        ? { ...(parsedConfig.hero || {}), ...(rawHeroHasContent ? raw.hero : {}) }
+        : (parsedConfig.hero || raw.hero ? { ...(parsedConfig.hero || {}), ...(raw.hero || {}) } : undefined);
+    const explicitModel =
+      (rawHeroHasContent ? raw.hero?.model : undefined) ||
+      (parsedHeroHasContent ? parsedConfig.hero?.model : undefined) ||
       merged.heroModel ||
       merged.hero_model ||
-      parsedConfig.hero?.model ||
-      parsedConfig.heroModel ||
-      "split_image";
+      mergedHero?.model ||
+      parsedConfig.heroModel;
     const ts = merged.updatedAt || merged.updated_at || "";
     return {
       ...merged,
-      heroModel: model,
-      hero_model: model,
-      hero: mergedHero ? { ...mergedHero, model } : { model },
+      ...(explicitModel ? { heroModel: explicitModel, hero_model: explicitModel } : {}),
+      ...(mergedHero ? { hero: { ...mergedHero, ...(explicitModel ? { model: explicitModel } : {}) } } : {}),
       ...(ts ? { updatedAt: ts, updated_at: ts } : {}),
     };
   };
@@ -760,6 +781,12 @@ export const fetchPublicLpFromDrive = async (
     if (db.page) pool.push(db.page);
     if (sourceObj !== db && sourceObj.landingPage) pool.push(sourceObj.landingPage);
     if (sourceObj.activePreviewPage) pool.push(sourceObj.activePreviewPage);
+    if (sourceObj.lpConfigs && typeof sourceObj.lpConfigs === "object") {
+      pool.push(...Object.values(sourceObj.lpConfigs));
+    }
+    if (sourceObj.lpAnalytics?.configsById && typeof sourceObj.lpAnalytics.configsById === "object") {
+      pool.push(...Object.values(sourceObj.lpAnalytics.configsById));
+    }
     if (Array.isArray(sourceObj.landingPages)) pool.push(...sourceObj.landingPages);
     if (Array.isArray(sourceObj.landing_pages)) pool.push(...sourceObj.landing_pages);
 
