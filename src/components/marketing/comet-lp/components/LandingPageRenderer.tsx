@@ -825,6 +825,9 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
     setLeadPhone("");
     setLeadEmail("");
     setCustomFormAnswers({});
+    if (typeof document !== "undefined" && document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
     if (typeof window !== "undefined") {
       try {
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -8467,7 +8470,11 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                 return (
                   <DeepFindSurveyViewer
                     survey={surveyToUse}
-                    leadData={surveyLeadData || { name: leadName, email: leadEmail, whatsapp: leadPhone }}
+                    leadData={{
+                      ...(surveyLeadData || { name: leadName, email: leadEmail, whatsapp: leadPhone }),
+                      landingPageId: page.id,
+                      landingPageTitle: page.title || page.name || "",
+                    }}
                     autoReturnSeconds={5}
                     onReturnToLp={!isEditorPreview && !page.formSection?.gift?.enabled && !getPostSubmitBookingUrl() ? resetToLpView : undefined}
                     onComplete={(answers, calculatedScore, leadContact) => {

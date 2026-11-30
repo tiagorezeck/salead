@@ -1217,6 +1217,21 @@ function PublicLPPage() {
 
           const effectiveSource = source || utm?.utm_source || "direct";
 
+          // DeepFindSurveyViewer já realiza a gravação completa do lead, resposta, conversão e Drive/Sheets no fluxo comet-survey-flow
+          if ((lead as any)?.source === "comet-survey-flow") {
+            try {
+              getLPModule().analytics.track({
+                lpId: lp.id,
+                slug: lp.slug || lp.id,
+                type: "conversion" as any,
+                source: effectiveSource,
+                utm,
+                leadId: lead.name || "Lead",
+              } as any);
+            } catch {}
+            return;
+          }
+
           // Verifica se o lead já foi cadastrado anteriormente ou se já é cliente (para sabermos que é recorrência)
           let isCustomer = false;
           let priorVisits = 0;

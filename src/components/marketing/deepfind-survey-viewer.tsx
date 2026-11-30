@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { 
   ClipboardList, CheckCircle2, ChevronRight, ChevronLeft, 
   Maximize2, Minimize2, Sparkles, ShieldCheck, Zap, ArrowRight,
@@ -104,7 +104,15 @@ export function DeepFindSurveyViewer({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedVoucher, setCopiedVoucher] = useState(false);
   const [returnCountdown, setReturnCountdown] = useState<number>(autoReturnSeconds);
-  
+
+  const answersRef = useRef<Record<string, any>>(answers);
+  answersRef.current = answers;
+  const submittingRef = useRef(false);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+  const onReturnToLpRef = useRef(onReturnToLp);
+  onReturnToLpRef.current = onReturnToLp;
+  const hasReturnHandler = Boolean(onReturnToLp);
+
   // Informações de contato: Nome completo, Whatsapp, Email e Empresa (selecionável como opção)
   const [contactInfo, setContactInfo] = useState({
     name: leadData?.name || "",
@@ -131,7 +139,15 @@ export function DeepFindSurveyViewer({
   }, [leadData?.name, leadData?.whatsapp, leadData?.email, leadData?.company]);
 
   useEffect(() => {
-    if (!isSubmitted || !onReturnToLp || autoReturnSeconds <= 0) return;
+    return () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isSubmitted || !hasReturnHandler || autoReturnSeconds <= 0) return;
     setReturnCountdown(autoReturnSeconds);
     const interval = window.setInterval(() => {
       setReturnCountdown((prev) => {
@@ -146,13 +162,17 @@ export function DeepFindSurveyViewer({
       setIsSubmitted(false);
       setCurrentIdx(0);
       setAnswers({});
-      onReturnToLp();
+      answersRef.current = {};
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      onReturnToLpRef.current?.();
     }, autoReturnSeconds * 1000);
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(timeout);
     };
-  }, [isSubmitted, onReturnToLp, autoReturnSeconds]);
+  }, [isSubmitted, hasReturnHandler, autoReturnSeconds]);
 
   const questions: SurveyQuestion[] = Array.isArray(survey?.questions) ? survey.questions : [];
   const currentQ = questions[currentIdx];
@@ -186,25 +206,33 @@ export function DeepFindSurveyViewer({
   };
 
   const handleSelectOption = (optionValue: string) => {
-    if (!currentQ) return;
+    if (!currentQ || submittingRef.current || isSubmitting) return;
     const qKey = currentQ.id || `q_${currentIdx}`;
-    
+
     const newAnswers = {
-      ...answers,
+      ...answersRef.current,
       [qKey]: optionValue
     };
+    answersRef.current = newAnswers;
     setAnswers(newAnswers);
+
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
 
     // Se for a última pergunta, finaliza e envia automaticamente
     if (currentIdx === questions.length - 1) {
-      setTimeout(() => {
-        finalizeSubmission(newAnswers);
-      }, 260);
+      autoAdvanceTimerRef.current = window.setTimeout(() => {
+        autoAdvanceTimerRef.current = null;
+        void finalizeSubmission(newAnswers);
+      }, 240);
     } else {
       // Auto-avanço suave após seleção
-      setTimeout(() => {
-        setCurrentIdx(prev => prev + 1);
-      }, 260);
+      autoAdvanceTimerRef.current = window.setTimeout(() => {
+        autoAdvanceTimerRef.current = null;
+        setCurrentIdx(prev => Math.min(questions.length - 1, prev + 1));
+      }, 240);
     }
   };
 
@@ -263,8 +291,14 @@ export function DeepFindSurveyViewer({
     return { score, minProfile };
   };
 
-  const finalizeSubmission = async (finalAnswers: Record<string, any> = answers) => {
+  const finalizeSubmission = async (finalAnswers: Record<string, any> = answersRef.current) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
     const { score, minProfile } = calculateScoreAndTemperature(finalAnswers);
 
     const minM: 0 | 1 = minProfile.momento === "Imediato" ? 1 : 0;
@@ -292,8 +326,15 @@ export function DeepFindSurveyViewer({
       const targetLpTitle = (leadData as any)?.landingPageTitle || (leadData as any)?.pageTitle || (leadData as any)?.landingPage || "";
       const effectiveSource = (leadData as any)?.source || (targetLpTitle ? `LP: ${targetLpTitle} [Pesquisa]` : `Pesquisa: ${survey.name || "Questionário Interativo"}`);
 
-      if (leadId && Array.isArray(currentDb.leads)) {
-        const existingLead = currentDb.leads.find((l: any) => l.id === leadId);
+      const cleanTargetPhone = String(contactInfo.whatsapp || "").replace(/\D/g, "");
+      const cleanTargetEmail = String(contactInfo.email || "").trim().toLowerCase();
+
+      if (Array.isArray(currentDb.leads)) {
+        const existingLead = currentDb.leads.find((l: any) =>
+          (leadId && l?.id === leadId) ||
+          (cleanTargetPhone && l?.whatsapp && String(l.whatsapp).replace(/\D/g, "") === cleanTargetPhone) ||
+          (cleanTargetEmail && l?.email && String(l.email).trim().toLowerCase() === cleanTargetEmail)
+        );
         if (existingLead) {
           targetLead = {
             ...existingLead,
@@ -305,7 +346,9 @@ export function DeepFindSurveyViewer({
             notes: `${existingLead.notes || ""}\n[${new Date().toLocaleDateString()}] Pesquisa: ${survey.name} (Score: ${score}/100, Temp: ${minProfile.temperatura}, MIN: ${minScoreCode})`.trim()
           };
         }
-      } else if (contactInfo.name || contactInfo.whatsapp || contactInfo.email) {
+      }
+
+      if (!targetLead && (contactInfo.name || contactInfo.whatsapp || contactInfo.email)) {
         targetLead = {
           id: `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
           name: contactInfo.name || "Participante Pesquisa",
@@ -352,7 +395,7 @@ export function DeepFindSurveyViewer({
         tags: Array.from(new Set(["pesquisa", "inbound", "comet-lp", `temp-${minProfile.temperatura.toLowerCase()}`, minScoreCode ? `min-${minScoreCode.toLowerCase()}` : ""])).filter(Boolean),
         quizAnswers: finalAnswers,
         surveyAnswers: finalAnswers,
-        createdAt: new Date().toISOString(),
+        createdAt: targetLead?.createdAt || new Date().toISOString(),
         lastInteraction: `Respondeu Pesquisa: ${survey.name || "Diagnóstico"} (Score: ${score}/100, MIN: ${minScoreCode})`,
         activities: [
           {
@@ -402,73 +445,102 @@ export function DeepFindSurveyViewer({
 
       // 2. Grava tudo em uma única transação no cloudStore com roteamento comercial e sincronização imediata
       let routedFullLead = fullLeadRecord;
-      cloudStore.mutate(
-        (draft) => {
-          if (survey.id && Array.isArray(draft.surveys)) {
-            draft.surveys = draft.surveys.map((s: any) =>
-              s.id === survey.id ? { ...s, completions: (s.completions || 0) + 1 } : s
-            );
-          }
+      try {
+        cloudStore.mutate(
+          (draft) => {
+            if (survey.id && Array.isArray(draft.surveys)) {
+              draft.surveys = draft.surveys.map((s: any) =>
+                s.id === survey.id ? { ...s, completions: (s.completions || 0) + 1 } : s
+              );
+            }
 
-          const existingLeads = Array.isArray(draft.leads) ? draft.leads : [];
-          if (leadId && existingLeads.some((l: any) => l.id === leadId)) {
-            draft.leads = existingLeads.map((l: any) =>
-              l.id === leadId ? { ...l, ...(targetLead || {}), ...fullLeadRecord } : l
+            const existingLeads = Array.isArray(draft.leads) ? draft.leads : [];
+            const matchedExisting = existingLeads.find((l: any) =>
+              (leadId && l?.id === leadId) ||
+              (cleanTargetPhone && l?.whatsapp && String(l.whatsapp).replace(/\D/g, "") === cleanTargetPhone) ||
+              (cleanTargetEmail && l?.email && String(l.email).trim().toLowerCase() === cleanTargetEmail)
             );
-          } else {
-            const pipes =
-              Array.isArray(draft.pipelines) && draft.pipelines.length > 0
-                ? draft.pipelines
-                : DEFAULT_PIPELINES;
-            const routingCfg = draft.leadRoutingConfig || DEFAULT_LEAD_ROUTING_CONFIG;
-            const resolved = resolveLeadRoutingAssignment({
-              config: routingCfg,
-              leadData: { temperature: minProfile.temperatura, name: fullLeadRecord.name },
-              pipelines: pipes as any,
-              users: (draft.users || []) as any,
-              existingLeads: existingLeads as any,
-            });
-            routedFullLead = {
-              ...fullLeadRecord,
-              pipelineId: resolved.targetPipelineId,
-              stage: resolved.targetStage,
-              owner: resolved.assignedOwner,
-            } as any;
-            draft.leads = [
-              routedFullLead,
-              ...existingLeads.filter((x: any) => x.id !== routedFullLead.id),
-            ];
-            draft.leadRoutingConfig = {
-              ...routingCfg,
-              lastAssignedIndex: resolved.nextLastAssignedIndex,
-              roleCursors: resolved.nextRoleCursors,
-            };
-          }
+            if (matchedExisting) {
+              routedFullLead = {
+                ...matchedExisting,
+                ...(targetLead || {}),
+                ...fullLeadRecord,
+                id: matchedExisting.id,
+                pipelineId: matchedExisting.pipelineId || matchedExisting.pipeline_id,
+                stage: matchedExisting.stage || fullLeadRecord.stage,
+                owner: matchedExisting.owner,
+              };
+              draft.leads = existingLeads.map((l: any) =>
+                l.id === matchedExisting.id ? routedFullLead : l
+              );
+            } else {
+              const pipes =
+                Array.isArray(draft.pipelines) && draft.pipelines.length > 0
+                  ? draft.pipelines
+                  : DEFAULT_PIPELINES;
+              const routingCfg = draft.leadRoutingConfig || DEFAULT_LEAD_ROUTING_CONFIG;
+              const resolved = resolveLeadRoutingAssignment({
+                config: routingCfg,
+                leadData: { temperature: minProfile.temperatura, name: fullLeadRecord.name },
+                pipelines: pipes as any,
+                users: (draft.users || []) as any,
+                existingLeads: existingLeads as any,
+              });
+              routedFullLead = {
+                ...fullLeadRecord,
+                pipelineId: resolved.targetPipelineId,
+                stage: resolved.targetStage,
+                owner: resolved.assignedOwner,
+              } as any;
+              draft.leads = [
+                routedFullLead,
+                ...existingLeads.filter((x: any) => x.id !== routedFullLead.id),
+              ];
+              draft.leadRoutingConfig = {
+                ...routingCfg,
+                lastAssignedIndex: resolved.nextLastAssignedIndex,
+                roleCursors: resolved.nextRoleCursors,
+              };
+            }
 
-          draft.surveyResponses = [
-            newResponseItem,
-            ...(Array.isArray(draft.surveyResponses) ? draft.surveyResponses : []),
-          ].slice(0, 500);
-        },
-        { immediate: true }
-      );
+            draft.surveyResponses = [
+              newResponseItem,
+              ...(Array.isArray(draft.surveyResponses) ? draft.surveyResponses : []),
+            ].slice(0, 500);
+          },
+          { immediate: true }
+        );
+      } catch (storeErr) {
+        console.warn("Aviso ao atualizar estado em memória da pesquisa:", storeErr);
+      }
 
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("lead-submitted", { detail: routedFullLead }));
       }
 
-      // 3. Dispara evento no motor de automação (AutomationEngine)
+      // 3. Dispara evento no motor de automação (AutomationEngine) sem bloquear a conclusão
       if (targetLead) {
-        AutomationEngine.processEvent({
-          event: "survey.responded",
-          lead: targetLead,
-          metadata: {
-            surveyName: survey.name,
-            score,
-            minProfile,
-            answers: finalAnswers
-          }
-        });
+        try {
+          const currentAutomations = Array.isArray(currentDb.automations) ? currentDb.automations : [];
+          Promise.resolve(
+            AutomationEngine.getInstance().processEvent(
+              "survey.responded",
+              {
+                ...routedFullLead,
+                surveyName: survey.name,
+                score,
+                minProfile,
+                answers: finalAnswers,
+              },
+              currentAutomations as any,
+              {}
+            )
+          ).catch((autoErr) => {
+            console.warn("Aviso no motor de automação da pesquisa:", autoErr);
+          });
+        } catch (autoErr) {
+          console.warn("Aviso ao iniciar automação da pesquisa:", autoErr);
+        }
       }
 
       try {
@@ -478,6 +550,7 @@ export function DeepFindSurveyViewer({
           fetch(`/api/leads/${encodeURIComponent(lId)}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
+            keepalive: true,
             body: JSON.stringify({
               score: score,
               temperature: minProfile.temperatura,
@@ -502,7 +575,7 @@ export function DeepFindSurveyViewer({
         console.warn("Aviso ao processar respostas da pesquisa:", saveErr);
       }
 
-      // 5. Envia para os endpoints do servidor Express e Google Sheets / Drive de forma robusta e com confirmação
+      // 5. Envia para os endpoints do servidor (espera curta para não travar a tela final) e sincroniza Sheets/Drive em fila sequencial
       try {
         const leadPayload = {
           pageId: targetLpId || survey.id || "survey_page",
@@ -542,51 +615,72 @@ export function DeepFindSurveyViewer({
           }
         };
 
-        const results = await Promise.allSettled([
+        const apiCallsPromise = Promise.allSettled([
           fetch("/api/submit-lead", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            keepalive: true,
             body: JSON.stringify(leadPayload),
           }),
           fetch("/api/surveys/responses", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            keepalive: true,
             body: JSON.stringify(surveyResponsePayload),
           }),
-          targetLpId ? fetch(`/api/landing-pages/${encodeURIComponent(targetLpId)}/conversion`, { method: "POST" }) : Promise.resolve(null),
-          submitSurveyResponseToDrive({
-            surveyId: survey.id || "pesquisa_custom",
-            surveyName: survey.name || "Pesquisa",
-            leadName: contactInfo.name || targetLead?.name || "",
-            leadWhatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
-            leadEmail: contactInfo.email || targetLead?.email || "",
-            leadCompany: contactInfo.company || targetLead?.company || "",
-            score,
-            temperature: minProfile.temperatura,
-            answers: finalAnswers,
-            questions: questions.map(q => ({ id: q.id, question: q.question }))
-          }),
-          (targetLpId || targetLpTitle) ? submitLpLeadToDrive({
-            landingPageId: targetLpId,
-            landingPageTitle: targetLpTitle || "Landing Page",
-            name: contactInfo.name || targetLead?.name || "",
-            email: contactInfo.email || targetLead?.email || "",
-            whatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
-            company: companyFinal,
-            source: effectiveSource,
-            answers: finalAnswers,
-          }) : Promise.resolve(null)
+          targetLpId
+            ? fetch(`/api/landing-pages/${encodeURIComponent(targetLpId)}/conversion`, {
+                method: "POST",
+                keepalive: true,
+              })
+            : Promise.resolve(null),
         ]);
 
-        const hasCriticalFailure = results.slice(0, 2).some(r => r.status === "rejected" || (r.status === "fulfilled" && r.value && !(r.value as any).ok));
-        
-        if (hasCriticalFailure) {
-          console.warn("Aviso de sincronização parcial com o servidor central. Dados salvos no cache de recuperação local.");
-        }
+        // Dispara sincronização no Google Drive/Sheets sequencialmente em background para evitar colisão no LockService e não travar o usuário
+        void (async () => {
+          try {
+            await submitSurveyResponseToDrive({
+              surveyId: survey.id || "pesquisa_custom",
+              surveyName: survey.name || "Pesquisa",
+              leadName: contactInfo.name || targetLead?.name || "",
+              leadWhatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
+              leadEmail: contactInfo.email || targetLead?.email || "",
+              leadCompany: contactInfo.company || targetLead?.company || "",
+              score,
+              temperature: minProfile.temperatura,
+              answers: finalAnswers,
+              questions: questions.map(q => ({ id: q.id, question: String((q as any).question || (q as any).title || "") })),
+            });
+          } catch {}
+          if (targetLpId || targetLpTitle) {
+            try {
+              await submitLpLeadToDrive({
+                landingPageId: targetLpId,
+                landingPageTitle: targetLpTitle || "Landing Page",
+                name: contactInfo.name || targetLead?.name || "",
+                email: contactInfo.email || targetLead?.email || "",
+                whatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
+                company: companyFinal,
+                source: effectiveSource,
+                pipelineId: routedFullLead?.pipelineId,
+                stage: routedFullLead?.stage,
+                owner: routedFullLead?.owner,
+                temperature: minProfile.temperatura,
+                answers: finalAnswers,
+              });
+            } catch {}
+          }
+        })();
+
+        // Aguarda no máximo 1800ms pelas rotas rápidas da API para exibir a tela de agradecimento sem travar
+        await Promise.race([
+          apiCallsPromise,
+          new Promise((resolve) => window.setTimeout(resolve, 1800)),
+        ]);
 
         setIsSubmitted(true);
         toast.success("✅ Questionário finalizado e gravado com sucesso!");
-        
+
         const enrichedContact = {
           ...contactInfo,
           company: companyFinal,
@@ -606,7 +700,7 @@ export function DeepFindSurveyViewer({
         }
       } catch (err) {
         console.error("Erro crítico ao persistir respostas:", err);
-        // Garante que os dados locais salvos anteriormente permaneçam intactos na fila de recuperação
+        // Garante transição para a tela de agradecimento sem travar na última pergunta
         setIsSubmitted(true);
         toast.success("✅ Respostas salvas com sucesso!");
         const fallbackContact = {
@@ -626,19 +720,30 @@ export function DeepFindSurveyViewer({
       console.error("Erro geral no fluxo de submissão:", err);
       toast.error("Erro ao processar questionário. Tente novamente.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleNext = () => {
+    if (submittingRef.current || isSubmitting) return;
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
     if (currentIdx < questions.length - 1) {
       setCurrentIdx(prev => prev + 1);
     } else {
-      finalizeSubmission(answers);
+      void finalizeSubmission(answersRef.current);
     }
   };
 
   const handlePrev = () => {
+    if (submittingRef.current || isSubmitting) return;
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
     if (currentIdx > 0) {
       setCurrentIdx(prev => prev - 1);
     } else {
