@@ -134,3 +134,39 @@ export function getQuickRange(type: PeriodType, allRecords: any[] = []): { start
     }
     return { startDate, endDate };
 }
+
+export function parseFlexibleDate(input: unknown): Date | null {
+  if (!input) return null;
+  if (input instanceof Date) {
+    return isNaN(input.getTime()) ? null : input;
+  }
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input <= 0) return null;
+    const d = new Date(input);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof input !== 'string') return null;
+
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Brazilian formats: DD-MM-YYYY-HH:mm, DD/MM/YYYY HH:mm:ss, DD-MM-YYYY, DD/MM/YYYY
+  const brMatch = trimmed.match(
+    /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[T\s-]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/
+  );
+  if (brMatch) {
+    const day = Number(brMatch[1]);
+    const month = Number(brMatch[2]);
+    const year = Number(brMatch[3]);
+    const hour = brMatch[4] !== undefined ? Number(brMatch[4]) : 0;
+    const min = brMatch[5] !== undefined ? Number(brMatch[5]) : 0;
+    const sec = brMatch[6] !== undefined ? Number(brMatch[6]) : 0;
+    const d = new Date(year, month - 1, day, hour, min, sec);
+    if (!isNaN(d.getTime()) && d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day) {
+      return d;
+    }
+  }
+
+  const parsed = new Date(trimmed);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}

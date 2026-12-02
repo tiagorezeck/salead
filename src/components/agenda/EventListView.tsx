@@ -17,16 +17,20 @@ import {
   Tag,
   Repeat,
   Sparkles,
+  X,
 } from "lucide-react";
 import type {
   AgendaBooking,
+  AgendaBookingStatus,
   AgendaEvent,
   AgendaEventStatus,
   AgendaFormField,
   AgendaSchedule,
 } from "@/types/agenda";
+import type { EventModalTab } from "@/components/agenda/EventModal";
 import { buildPublicAgendaPath, formatDateBR } from "@/lib/agenda-engine";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
 interface EventListViewProps {
   events: AgendaEvent[];
@@ -35,13 +39,19 @@ interface EventListViewProps {
   formFields: AgendaFormField[];
   products?: Array<{ id: string; name: string; salePrice?: number }>;
   onCreateEvent: () => void;
-  onEditEvent: (ev: AgendaEvent) => void;
+  onEditEvent: (ev: AgendaEvent, initialTab?: EventModalTab) => void;
   onOpenFormBuilder: (ev: AgendaEvent) => void;
   onOpenAvailability: (ev: AgendaEvent) => void;
   onOpenQRCode: (ev: AgendaEvent) => void;
   onDuplicateEvent: (idEvento: string) => Promise<any>;
   onDeleteEvent: (idEvento: string) => Promise<any>;
   onToggleStatus: (ev: AgendaEvent) => Promise<any>;
+  onUpdateBookingStatus?: (
+    idAgendamento: string,
+    novoStatus: AgendaBookingStatus,
+    motivo?: string
+  ) => Promise<any>;
+  onDeleteBooking?: (idAgendamento: string) => Promise<any>;
   onLoadStarterEvent?: () => Promise<any>;
 }
 
@@ -88,11 +98,26 @@ export const EventListView: React.FC<EventListViewProps> = ({
   onDuplicateEvent,
   onDeleteEvent,
   onToggleStatus,
+  onUpdateBookingStatus,
+  onDeleteBooking,
   onLoadStarterEvent,
 }) => {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [agendadosModalEvent, setAgendadosModalEvent] = useState<AgendaEvent | null>(null);
+  const [confirmDeleteBookingId, setConfirmDeleteBookingId] = useState<string | null>(null);
+
+  const agendadosDoModal = useMemo(() => {
+    if (!agendadosModalEvent) return [];
+    return [...bookings]
+      .filter((b) => b.id_evento === agendadosModalEvent.id_evento)
+      .sort((a, b) =>
+        `${a.data_agendamento} ${a.hora_inicio}`.localeCompare(
+          `${b.data_agendamento} ${b.hora_inicio}`
+        )
+      );
+  }, [agendadosModalEvent, bookings]);
 
   const filteredEvents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -258,10 +283,28 @@ export const EventListView: React.FC<EventListViewProps> = ({
 
                   {/* Metadados */}
                   <div className="flex flex-wrap items-center gap-y-1 gap-x-2 text-xs text-neutral-500 dark:text-neutral-400">
-                    {!ev.data_fim ? (
+                    {ev.modo_datas === "DATAS_ESPECIFICAS" ? (
+                      <span className="flex items-center gap-1 text-orange-600 dark:text-orange-400 font-medium">
+                        <Calendar className="w-3.5 h-3.5" />
+                        Datas específicas ({(ev.datas_especificas || []).length} dia
+                        {(ev.datas_especificas || []).length !== 1 ? "s" : ""})
+                      </span>
+                    ) : ev.modo_datas === "SEMANAL" ||
+                      ev.modo_datas === "MENSAL" ||
+                      ev.modo_datas === "TOTAL" ||
+                      ev.recorrencia_ativa ||
+                      !ev.data_fim ? (
                       <span className="flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
                         <Repeat className="w-3.5 h-3.5" />
-                        Recorrente ({(ev.dias_semana || []).join(", ")}) · Contínuo
+                        {ev.modo_datas === "SEMANAL"
+                          ? "Semanal"
+                          : ev.modo_datas === "MENSAL"
+                          ? "Mensal"
+                          : ev.modo_datas === "TOTAL"
+                          ? "Anual / Total"
+                          : "Recorrente"}{" "}
+                        ({(ev.dias_semana || []).join(", ")})
+                        {ev.data_inicio ? ` · a partir de ${formatDateBR(ev.data_inicio)}` : " · Contínuo"}
                       </span>
                     ) : (
                       <span className="flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
@@ -351,6 +394,23 @@ export const EventListView: React.FC<EventListViewProps> = ({
                     <span className="hidden sm:inline">Página Pública</span>
                   </a>
 
+                  {/* Agendados */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAgendadosModalEvent(ev);
+                      setConfirmDeleteBookingId(null);
+                    }}
+                    title="Ver lista de pessoas agendadas neste evento"
+                    className="px-2.5 py-2 bg-neutral-50 hover:bg-orange-50 dark:bg-neutral-950 dark:hover:bg-orange-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-orange-300 dark:hover:border-orange-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 text-orange-500" />
+                    <span className="hidden sm:inline">Agendados</span>
+                    <span className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono font-bold tabular-nums">
+                      {totalAgendamentos}
+                    </span>
+                  </button>
+
                   {/* Disponibilidade */}
                   <button
                     type="button"
@@ -431,6 +491,170 @@ export const EventListView: React.FC<EventListViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal de Lista de Pessoas Agendadas (Nome, Telefone, Dia, Hora, Status e Excluir) */}
+      {agendadosModalEvent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden text-neutral-900 dark:text-neutral-100">
+            <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Users className="w-5 h-5 text-orange-500 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold truncate">
+                    Agendados — {agendadosModalEvent.nome}
+                  </h3>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {agendadosDoModal.length} registro{agendadosDoModal.length !== 1 ? "s" : ""}{" "}
+                    neste evento
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAgendadosModalEvent(null);
+                  setConfirmDeleteBookingId(null);
+                }}
+                className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              {agendadosDoModal.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-neutral-200 dark:border-neutral-800 rounded-xl text-xs text-neutral-500 dark:text-neutral-400">
+                  Nenhuma pessoa agendada neste evento até o momento.
+                </div>
+              ) : (
+                <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 font-semibold uppercase tracking-wider">
+                        <th className="py-3 px-4">Nome</th>
+                        <th className="py-3 px-4">Telefone</th>
+                        <th className="py-3 px-4">Dia</th>
+                        <th className="py-3 px-4">Hora</th>
+                        <th className="py-3 px-4">Status</th>
+                        {onDeleteBooking && <th className="py-3 px-4 text-right">Ação</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                      {agendadosDoModal.map((pessoa) => {
+                        const statusStyle =
+                          pessoa.status === "REALIZADO"
+                            ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                            : pessoa.status === "CANCELADO"
+                            ? "bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                            : "bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200";
+
+                        return (
+                          <tr
+                            key={pessoa.id_agendamento}
+                            className={cn(
+                              "transition-colors",
+                              pessoa.status === "CANCELADO"
+                                ? "bg-neutral-50/70 dark:bg-neutral-950/40 opacity-80"
+                                : "hover:bg-neutral-50 dark:hover:bg-neutral-800/40"
+                            )}
+                          >
+                            <td className="py-3 px-4 font-semibold text-neutral-900 dark:text-white">
+                              {pessoa.lead_nome || "Participante"}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                              {pessoa.lead_whatsapp || "Sem telefone"}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                              {formatDateBR(pessoa.data_agendamento)}
+                            </td>
+                            <td className="py-3 px-4 font-mono font-semibold text-orange-600 dark:text-orange-400 whitespace-nowrap">
+                              {pessoa.hora_inicio}
+                            </td>
+                            <td className="py-2.5 px-4 whitespace-nowrap">
+                              {onUpdateBookingStatus ? (
+                                <select
+                                  value={pessoa.status}
+                                  onChange={async (e) => {
+                                    await onUpdateBookingStatus(
+                                      pessoa.id_agendamento,
+                                      e.target.value as AgendaBookingStatus
+                                    );
+                                    toast.success("Status atualizado.");
+                                  }}
+                                  aria-label={`Status de ${pessoa.lead_nome || "participante"}`}
+                                  className={cn(
+                                    "px-2.5 py-1 rounded-lg border text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-orange-500 cursor-pointer",
+                                    statusStyle
+                                  )}
+                                >
+                                  <option value="CONFIRMADO">Agendado</option>
+                                  <option value="REALIZADO">Realizado</option>
+                                  <option value="NO_SHOW">Não Compareceu</option>
+                                  <option value="CANCELADO">Cancelado</option>
+                                </select>
+                              ) : (
+                                <span className="font-mono text-[11px]">{pessoa.status}</span>
+                              )}
+                            </td>
+                            {onDeleteBooking && (
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                {confirmDeleteBookingId === pessoa.id_agendamento ? (
+                                  <div className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1 text-[11px]">
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await onDeleteBooking(pessoa.id_agendamento);
+                                        setConfirmDeleteBookingId(null);
+                                        toast.success("Agendamento excluído.");
+                                      }}
+                                      className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
+                                    >
+                                      Excluir
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteBookingId(null)}
+                                      className="px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
+                                    >
+                                      Não
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteBookingId(pessoa.id_agendamento)}
+                                    title="Excluir agendamento"
+                                    className="p-1.5 bg-neutral-50 hover:bg-rose-50 dark:bg-neutral-950 dark:hover:bg-rose-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-rose-300 dark:hover:border-rose-800 rounded-lg text-neutral-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-neutral-200 dark:border-neutral-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setAgendadosModalEvent(null);
+                  setConfirmDeleteBookingId(null);
+                }}
+                className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

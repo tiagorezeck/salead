@@ -14,7 +14,7 @@ import { toast } from "sonner";
 
 export function TrackingPanel({ lp }: { lp: Partial<LP> & { id: string; name?: string; slug?: string } }) {
   const effectiveSlug = lp.slug || lp.id;
-  const [campaign, setCampaign] = useState(effectiveSlug);
+  const [campaign, setCampaign] = useState("");
   const [content, setContent] = useState("");
   const [customLabel, setCustomLabel] = useState("");
   const [selected, setSelected] = useState<string[]>([
@@ -82,7 +82,7 @@ export function TrackingPanel({ lp }: { lp: Partial<LP> & { id: string; name?: s
       {/* Botões do Topo */}
       <div className="grid grid-cols-2 gap-2">
         <a
-          href={`/lp/${effectiveSlug}`}
+          href={`/${encodeURIComponent(effectiveSlug)}`}
           target="_blank"
           rel="noreferrer"
           className="h-8.5 rounded-xl border border-white/10 bg-[#181B22] hover:bg-white/10 text-xs font-semibold text-white/90 flex items-center justify-center gap-1.5 transition-all"
@@ -90,7 +90,7 @@ export function TrackingPanel({ lp }: { lp: Partial<LP> & { id: string; name?: s
           <ExternalLink className="h-3.5 w-3.5 text-[#FF6A00]" /> Abrir LP pública
         </a>
         <a
-          href={`/lp/${effectiveSlug}?preview=true`}
+          href={`/${encodeURIComponent(effectiveSlug)}?preview=true`}
           target="_blank"
           rel="noreferrer"
           className="h-8.5 rounded-xl border border-white/10 bg-[#181B22] hover:bg-white/10 text-xs font-semibold text-white/90 flex items-center justify-center gap-1.5 transition-all"

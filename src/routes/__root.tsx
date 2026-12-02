@@ -64,14 +64,17 @@ function RootComponent() {
       }
     }
 
-    const isPublicConsumerRoute =
-      path.startsWith("/lp/") ||
-      path === "/lp" ||
-      path.startsWith("/p/") ||
-      path === "/agendar" ||
-      path.startsWith("/agendar/") ||
-      path === "/obrigado" ||
-      path.startsWith("/pesquisa");
+    const isInternalAdminRoute =
+      path === "/" ||
+      path === "/login" ||
+      path === "/app" ||
+      path.startsWith("/app/") ||
+      path === "/preview" ||
+      path.startsWith("/preview/") ||
+      path === "/playbook" ||
+      path.startsWith("/playbook/");
+
+    const isPublicConsumerRoute = !isInternalAdminRoute;
 
     purgeLegacyBusinessLocalStorage();
     if (!isPublicConsumerRoute) {

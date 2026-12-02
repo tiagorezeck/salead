@@ -9,6 +9,7 @@ import {
   normalizeGasUrl,
   setGlobalGasConfig,
 } from "@/config/gasConfig";
+import { parseShortLpToken } from "@/lib/lp-short-links";
 
 export interface DriveConfig {
   webappUrl: string;
@@ -771,6 +772,17 @@ export const fetchPublicLpFromDrive = async (
     };
   };
 
+  const parsed = parseShortLpToken(idOrSlug);
+  const lookupCandidates = Array.from(
+    new Set(
+      [
+        idOrSlug.trim(),
+        parsed.isActionSuffix ? parsed.baseTokenWithoutAction : "",
+        parsed.strippedSlug || "",
+      ].filter(Boolean)
+    )
+  );
+
   const extractBestFromPayload = (db: any): any | null => {
     if (!db || typeof db !== "object") return null;
     const sourceObj = db?.data && typeof db.data === "object" ? db.data : db;
@@ -790,9 +802,14 @@ export const fetchPublicLpFromDrive = async (
     if (Array.isArray(sourceObj.landingPages)) pool.push(...sourceObj.landingPages);
     if (Array.isArray(sourceObj.landing_pages)) pool.push(...sourceObj.landing_pages);
 
-    const matching = pool
-      .filter((p) => lpMatchesTargetDrive(p, idOrSlug))
-      .map(normalizeFetchedLp);
+    let matching: any[] = [];
+    for (const candidate of lookupCandidates) {
+      const hit = pool.filter((p) => lpMatchesTargetDrive(p, candidate)).map(normalizeFetchedLp);
+      if (hit.length > 0) {
+        matching = hit;
+        break;
+      }
+    }
 
     if (matching.length === 0) return null;
 
@@ -822,45 +839,52 @@ export const fetchPublicLpFromDrive = async (
   let gotLegacyDump = false;
   let gasConfirmedNotFound = false;
 
-  try {
-    const useNoCache = options.nocache === true;
-    const res = await executeDriveRequest({
-      targetUrl: cleanUrl,
-      action: "GET_PUBLIC_LP",
-      id: idOrSlug,
-      slug: idOrSlug,
-      lpId: idOrSlug,
-      timeoutMs: options.directSheets ? 7500 : 3200,
-      ...(options.directSheets ? { source: "sheets" } : {}),
-      ...(useNoCache ? { nocache: "1" } : {}),
-    });
+  const tryDirectGasCandidate = async (candidate: string) => {
+    try {
+      const useNoCache = options.nocache === true;
+      const res = await executeDriveRequest({
+        targetUrl: cleanUrl,
+        action: "GET_PUBLIC_LP",
+        id: candidate,
+        slug: candidate,
+        lpId: candidate,
+        timeoutMs: options.directSheets ? 7500 : 3200,
+        ...(options.directSheets ? { source: "sheets" } : {}),
+        ...(useNoCache ? { nocache: "1" } : {}),
+      });
 
-    const dumpObj = res?.data && typeof res.data === "object" ? res.data : res;
-    if (dumpObj && (Array.isArray(dumpObj.landingPages) || Array.isArray(dumpObj.landing_pages))) {
-      detectedGasVersion = detectedGasVersion || "legacy";
-      gotLegacyDump = true;
-      saveLocalDatabaseRoot(dumpObj);
-    }
-
-    const bestFromRes = extractBestFromPayload(res);
-    if (bestFromRes) {
-      if (res?.survey && typeof res.survey === "object") {
-        (bestFromRes as any)._embeddedSurvey = res.survey;
+      const dumpObj = res?.data && typeof res.data === "object" ? res.data : res;
+      if (dumpObj && (Array.isArray(dumpObj.landingPages) || Array.isArray(dumpObj.landing_pages))) {
+        detectedGasVersion = detectedGasVersion || "legacy";
+        gotLegacyDump = true;
+        saveLocalDatabaseRoot(dumpObj);
       }
-      if (res?.company && typeof res.company === "object") {
-        (bestFromRes as any)._embeddedCompany = res.company;
-      }
-      return bestFromRes;
-    }
 
-    if (res && (res.statusCode === 404 || res.notFound === true)) {
-      gasConfirmedNotFound = true;
+      const bestFromRes = extractBestFromPayload(res);
+      if (bestFromRes) {
+        if (res?.survey && typeof res.survey === "object") {
+          (bestFromRes as any)._embeddedSurvey = res.survey;
+        }
+        if (res?.company && typeof res.company === "object") {
+          (bestFromRes as any)._embeddedCompany = res.company;
+        }
+        return bestFromRes;
+      }
+
+      if (res && (res.statusCode === 404 || res.notFound === true)) {
+        gasConfirmedNotFound = true;
+      }
+    } catch (err: any) {
+      if (String(err?.message || "").includes("não encontrada")) {
+        gasConfirmedNotFound = true;
+      }
     }
-  } catch (err: any) {
-    if (String(err?.message || "").includes("não encontrada")) {
-      gasConfirmedNotFound = true;
-    }
-  }
+    return null;
+  };
+
+  const gasBatch = await Promise.all(lookupCandidates.slice(0, 3).map(tryDirectGasCandidate));
+  const bestBatch = gasBatch.find(Boolean);
+  if (bestBatch) return bestBatch;
 
   if (gasConfirmedNotFound && !options.directSheets) {
     return null;

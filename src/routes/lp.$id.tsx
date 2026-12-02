@@ -28,12 +28,29 @@ import {
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
-const LandingPageRenderer = lazy(() =>
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await factory();
+      } catch (err) {
+        lastError = err;
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+    throw lastError;
+  });
+}
+
+const LandingPageRenderer = lazyWithRetry(() =>
   import("@/components/marketing/comet-lp/components/LandingPageRenderer").then((m) => ({
     default: m.LandingPageRenderer,
   }))
 );
-const DeepFindSurveyViewer = lazy(() =>
+const DeepFindSurveyViewer = lazyWithRetry(() =>
   import("@/components/marketing/deepfind-survey-viewer").then((m) => ({
     default: m.DeepFindSurveyViewer,
   }))
@@ -55,6 +72,7 @@ import {
   resolveLeadRoutingAssignment,
 } from "@/lib/lead-rules";
 import { DEFAULT_PIPELINES } from "@/data/mock";
+import { parseShortLpToken, resolvePathTracking } from "@/lib/lp-short-links";
 
 const SURVEY_PRESETS: any[] = [
   {
@@ -72,12 +90,12 @@ const SURVEY_PRESETS: any[] = [
 ];
 
 class LPContentErrorBoundary extends Component<
-  { lpId: string; children: ReactNode },
+  { lpId: string; returnPath?: string; mode?: "render" | "survey"; children: ReactNode },
   { hasError: boolean; countdown: number }
 > {
   private timer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(props: { lpId: string; children: ReactNode }) {
+  constructor(props: { lpId: string; returnPath?: string; mode?: "render" | "survey"; children: ReactNode }) {
     super(props);
     this.state = { hasError: false, countdown: 5 };
   }
@@ -91,14 +109,14 @@ class LPContentErrorBoundary extends Component<
   }
 
   componentDidUpdate(_prevProps: any, prevState: { hasError: boolean; countdown: number }) {
-    if (this.state.hasError && !prevState.hasError) {
+    if (this.state.hasError && !prevState.hasError && this.props.mode === "survey") {
       if (this.timer) clearInterval(this.timer);
       this.timer = setInterval(() => {
         this.setState((prev) => {
           if (prev.countdown <= 1) {
             if (this.timer) clearInterval(this.timer);
             if (typeof window !== "undefined") {
-              window.location.replace(`/lp/${encodeURIComponent(this.props.lpId)}`);
+              window.location.replace(this.props.returnPath || `/${encodeURIComponent(this.props.lpId)}`);
             }
             return { ...prev, countdown: 0 };
           }
@@ -114,34 +132,64 @@ class LPContentErrorBoundary extends Component<
 
   render() {
     if (this.state.hasError) {
+      if (this.props.mode === "survey") {
+        return (
+          <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-6 text-center select-none">
+            <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-8 space-y-5 shadow-2xl">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                <CheckCircle2 className="w-7 h-7" />
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-lg font-bold text-zinc-100">Respostas registradas!</h2>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Voltando para a Landing Page em <span className="font-bold text-white">{this.state.countdown}s</span>...
+                </p>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-1000 ease-linear"
+                  style={{ width: `${Math.max(0, Math.min(100, (this.state.countdown / 5) * 100))}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.location.replace(this.props.returnPath || `/${encodeURIComponent(this.props.lpId)}`);
+                  }
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" /> Voltar para a LP agora
+              </button>
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-6 text-center select-none">
           <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-8 space-y-5 shadow-2xl">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
-              <CheckCircle2 className="w-7 h-7" />
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-400 flex items-center justify-center">
+              <AlertCircle className="w-7 h-7" />
             </div>
             <div className="space-y-2">
-              <h2 className="text-lg font-bold text-zinc-100">Respostas registradas!</h2>
+              <h2 className="text-lg font-bold text-zinc-100">Carregando versão mais recente</h2>
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Voltando para a Landing Page em <span className="font-bold text-white">{this.state.countdown}s</span>...
+                Ocorreu uma instabilidade momentânea ao montar a página. Clique abaixo para recarregar.
               </p>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-              <div
-                className="h-full bg-emerald-500 transition-all duration-1000 ease-linear"
-                style={{ width: `${Math.max(0, Math.min(100, (this.state.countdown / 5) * 100))}%` }}
-              />
             </div>
             <button
               type="button"
               onClick={() => {
+                this.setState({ hasError: false, countdown: 5 });
                 if (typeof window !== "undefined") {
-                  window.location.replace(`/lp/${encodeURIComponent(this.props.lpId)}`);
+                  window.location.reload();
                 }
               }}
               className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all cursor-pointer"
             >
-              <ArrowLeft className="w-4 h-4" /> Voltar para a LP agora
+              Recarregar Página
             </button>
           </div>
         </div>
@@ -238,6 +286,52 @@ function hasFullLpContent(p: any): boolean {
 
 function PublicLPPage() {
   const { id } = useParams({ from: "/lp/$id" });
+  return <PublicLPPageView idOrSlug={id} />;
+}
+
+function getOrderedCandidatesForId(idOrSlug: string): string[] {
+  const raw = String(idOrSlug || "").trim();
+  if (!raw) return [];
+  const parsed = parseShortLpToken(raw);
+  return Array.from(
+    new Set(
+      [
+        raw,
+        parsed.isActionSuffix ? parsed.baseTokenWithoutAction : "",
+        parsed.strippedSlug || "",
+      ].filter(Boolean)
+    )
+  );
+}
+
+function findBestCandidateMatch(list: any[], candidates: string[], deletedSet: Set<string>): any | null {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  for (const cand of candidates) {
+    const normCand = normalizeSlug(cand);
+    const hits = list.filter((p) => {
+      if (!p || deletedSet.has(p.id) || deletedSet.has(p.slug)) return false;
+      if (p.id === cand || p.slug === cand || p.previewToken === cand || p.originalId === cand) return true;
+      if (normCand && normalizeSlug(p.slug || "") === normCand) return true;
+      if (p.name && normCand && normalizeSlug(p.name) === normCand) return true;
+      if (p.title && normCand && normalizeSlug(p.title) === normCand) return true;
+      return false;
+    });
+    if (hits.length > 0) {
+      hits.sort((a, b) => {
+        const aFull = hasFullLpContent(a) ? 1 : 0;
+        const bFull = hasFullLpContent(b) ? 1 : 0;
+        if (bFull !== aFull) return bFull - aFull;
+        return getLpTs(b) - getLpTs(a);
+      });
+      return hits[0];
+    }
+  }
+  return null;
+}
+
+export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
+  const id = idOrSlug;
+  const parsedToken = parseShortLpToken(id);
   const [cloudSnapshot, setCloudSnapshot] = useState(() => cloudStore.getState());
   useEffect(() => {
     return cloudStore.subscribe(() => {
@@ -266,7 +360,7 @@ function PublicLPPage() {
         return;
       }
 
-      const normId = normalizeSlug(id);
+      const orderedCandidates = getOrderedCandidatesForId(id);
 
       const recordVisitForLP = async (targetLp: any) => {
         if (visitTracked.current || !targetLp) return;
@@ -337,7 +431,7 @@ function PublicLPPage() {
           fetch(`/api/landing-pages/${encodeURIComponent(targetId)}/visit`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ lpId: targetLp.id, id, slug: targetLp.slug, title: targetLp.title || targetLp.name })
+            body: JSON.stringify({ lpId: targetLp.id, id: targetLp.slug || id, slug: targetLp.slug, title: targetLp.title || targetLp.name })
           }).catch(() => {});
         } catch {}
 
@@ -345,7 +439,7 @@ function PublicLPPage() {
         try {
           recordLpVisitToDrive({
             lpId: targetLp.id,
-            id: String(id),
+            id: String(targetLp.slug || id),
             slug: targetLp.slug,
             pageTitle: targetLp.title || targetLp.name
           }).catch(() => {});
@@ -354,7 +448,12 @@ function PublicLPPage() {
         // 4. Registra evento de Analytics
         try {
           if (typeof window !== "undefined") {
-            const { source, utm } = parseUtm(window.location.search);
+            const { source, utm } = parseUtm(
+              window.location.search,
+              undefined,
+              window.location.pathname,
+              targetLp?.slug
+            );
             getLPModule().analytics.track({
               lpId: targetLp.id || id,
               slug: targetLp.slug || targetLp.id || id,
@@ -373,67 +472,78 @@ function PublicLPPage() {
       // =====================================================================
       if (typeof window !== "undefined") {
         try {
-          const cachedStr = sessionStorage.getItem(`lp_cache_${id}`) || sessionStorage.getItem(`lp_cache_${normId}`);
-          if (cachedStr) {
-            const cachedLp = JSON.parse(cachedStr);
-            if (cachedLp && hasFullLpContent(cachedLp)) {
-              if (isMounted) {
-                setLp(cachedLp);
-                setLoading(false);
-                setTimeout(() => {
-                  recordVisitForLP(cachedLp).catch(() => {});
-                  cloudStore
-                    .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
-                    .then((freshLp) => {
-                      if (!freshLp || !isMounted || !hasFullLpContent(freshLp)) return;
-                      if (getLpTs(freshLp) > getLpTs(cachedLp)) {
-                        setLp(freshLp);
-                        try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(freshLp)); } catch {}
-                      }
-                    })
-                    .catch(() => {});
-                }, 25);
+          let cachedLp: any = null;
+          for (const cand of orderedCandidates) {
+            const cNorm = normalizeSlug(cand);
+            const cachedStr = sessionStorage.getItem(`lp_cache_${cand}`) || (cNorm ? sessionStorage.getItem(`lp_cache_${cNorm}`) : null);
+            if (cachedStr) {
+              const parsedCache = JSON.parse(cachedStr);
+              if (parsedCache && hasFullLpContent(parsedCache)) {
+                cachedLp = parsedCache;
+                break;
               }
-              return;
             }
+          }
+          if (cachedLp && hasFullLpContent(cachedLp)) {
+            if (isMounted) {
+              setLp(cachedLp);
+              setLoading(false);
+              setTimeout(() => {
+                recordVisitForLP(cachedLp).catch(() => {});
+                cloudStore
+                  .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
+                  .then((freshLp) => {
+                    if (!freshLp || !isMounted || !hasFullLpContent(freshLp)) return;
+                    if (getLpTs(freshLp) > getLpTs(cachedLp)) {
+                      setLp(freshLp);
+                      try { sessionStorage.setItem(`lp_cache_${freshLp.slug || id}`, JSON.stringify(freshLp)); } catch {}
+                    }
+                  })
+                  .catch(() => {});
+              }, 25);
+            }
+            return;
           }
         } catch {}
 
-        // Verificação instantânea em Presets e Templates AI
+        // Verificação instantânea em Presets e Templates AI (respeita ordem: exato antes de sufixo removido)
         const numIdx = parseInt(id, 10);
-        if (!isNaN(numIdx) && numIdx > 0 && numIdx <= PRESET_TEMPLATES.length) {
+        if (!isNaN(numIdx) && String(numIdx) === id.trim() && numIdx > 0 && numIdx <= PRESET_TEMPLATES.length) {
           const presetByIndex = PRESET_TEMPLATES[numIdx - 1];
           if (presetByIndex && isMounted) {
             setLp(presetByIndex);
             setLoading(false);
-            try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(presetByIndex)); } catch {}
+            try { sessionStorage.setItem(`lp_cache_${presetByIndex.slug || id}`, JSON.stringify(presetByIndex)); } catch {}
             setTimeout(() => recordVisitForLP(presetByIndex).catch(() => {}), 10);
             return;
           }
         }
 
-        const presetMatch = PRESET_TEMPLATES.find((p) => p.id === id || p.slug === id || normalizeSlug(p.id) === normId);
-        if (presetMatch && isMounted) {
-          setLp(presetMatch);
-          setLoading(false);
-          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(presetMatch)); } catch {}
-          setTimeout(() => recordVisitForLP(presetMatch).catch(() => {}), 10);
-          return;
-        }
+        for (const cand of orderedCandidates) {
+          const cNorm = normalizeSlug(cand);
+          const presetMatch = PRESET_TEMPLATES.find((p) => p.id === cand || p.slug === cand || normalizeSlug(p.id) === cNorm);
+          if (presetMatch && isMounted) {
+            setLp(presetMatch);
+            setLoading(false);
+            try { sessionStorage.setItem(`lp_cache_${presetMatch.slug || cand}`, JSON.stringify(presetMatch)); } catch {}
+            setTimeout(() => recordVisitForLP(presetMatch).catch(() => {}), 10);
+            return;
+          }
 
-        const aiTemplates = getInitialAILandingPages();
-        const aiMatch = aiTemplates.find((p) => p.id === id || p.slug === id || normalizeSlug(p.id) === normId);
-        if (aiMatch && isMounted) {
-          setLp(aiMatch);
-          setLoading(false);
-          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(aiMatch)); } catch {}
-          setTimeout(() => recordVisitForLP(aiMatch).catch(() => {}), 10);
-          return;
+          const aiTemplates = getInitialAILandingPages();
+          const aiMatch = aiTemplates.find((p) => p.id === cand || p.slug === cand || normalizeSlug(p.id) === cNorm);
+          if (aiMatch && isMounted) {
+            setLp(aiMatch);
+            setLoading(false);
+            try { sessionStorage.setItem(`lp_cache_${aiMatch.slug || cand}`, JSON.stringify(aiMatch)); } catch {}
+            setTimeout(() => recordVisitForLP(aiMatch).catch(() => {}), 10);
+            return;
+          }
         }
       }
 
       const deletedIds = new Set(getDeletedLandingPageIds());
-      if (deletedIds.has(id)) {
+      if (orderedCandidates.every((c) => deletedIds.has(c))) {
         if (isMounted) {
           setLp(null);
           setLoading(false);
@@ -441,32 +551,23 @@ function PublicLPPage() {
         return;
       }
 
-      const matchesTarget = (p: any) => {
-        if (!p) return false;
-        if (deletedIds.has(p.id) || deletedIds.has(p.slug)) return false;
-        if (p.id === id || p.slug === id || p.previewToken === id || p.originalId === id) return true;
-        if (p.name && normalizeSlug(p.name) === normId) return true;
-        if (p.title && normalizeSlug(p.title) === normId) return true;
-        return false;
-      };
-
       try {
         // =====================================================================
         // PASSO 1: BUSCA SÍNCRONA EM MEMÓRIA RAM (cloudStore)
         // =====================================================================
         const db = cloudStore.getState();
-        let foundInRam: any = null;
-        if (db.activePreviewPage && matchesTarget(db.activePreviewPage)) {
-          foundInRam = db.activePreviewPage;
-        } else if (Array.isArray(db.landingPages)) {
-          foundInRam = db.landingPages.find(matchesTarget) || null;
-        }
+        const foundInRam: any =
+          findBestCandidateMatch(
+            [...(db.activePreviewPage ? [db.activePreviewPage] : []), ...(Array.isArray(db.landingPages) ? db.landingPages : [])],
+            orderedCandidates,
+            deletedIds
+          ) || null;
 
         const ramIsComplete = Boolean(foundInRam && hasFullLpContent(foundInRam));
         if (foundInRam && ramIsComplete && isMounted) {
           setLp(foundInRam);
           setLoading(false);
-          try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(foundInRam)); } catch {}
+          try { sessionStorage.setItem(`lp_cache_${foundInRam.slug || id}`, JSON.stringify(foundInRam)); } catch {}
           recordVisitForLP(foundInRam).catch(() => {});
           if (cloudStore.getStatus().pendingWrite) {
             return;
@@ -475,9 +576,8 @@ function PublicLPPage() {
 
         // =====================================================================
         // PASSO 2: BUSCA PARALELA RÁPIDA (SERVIDOR + APPS SCRIPT CACHE/SHEETS)
-        // Renderiza imediatamente assim que a primeira fonte completa responder
         // =====================================================================
-        let bestPage: any = ramIsComplete ? foundInRam : null;
+        let bestPage: any = foundInRam || null;
         let bestTime = ramIsComplete ? getLpTs(foundInRam) : 0;
         let visitRecorded = ramIsComplete;
 
@@ -500,7 +600,7 @@ function PublicLPPage() {
             setLp(candidate);
             setLoading(false);
             if (candFull) {
-              try { sessionStorage.setItem(`lp_cache_${id}`, JSON.stringify(candidate)); } catch {}
+              try { sessionStorage.setItem(`lp_cache_${candidate.slug || id}`, JSON.stringify(candidate)); } catch {}
             }
             if (!visitRecorded) {
               visitRecorded = true;
@@ -518,7 +618,7 @@ function PublicLPPage() {
                 resolveFast();
               }
             };
-            const deadline = setTimeout(finish, 4500);
+            const deadline = setTimeout(finish, 3500);
 
             cloudStore
               .fetchPublicLP(id, { preferSheets: false, bypassCache: false })
@@ -537,6 +637,16 @@ function PublicLPPage() {
 
         if (bestPage && hasFullLpContent(bestPage)) return;
 
+        if (!bestPage) {
+          const latestRam = cloudStore.getState();
+          const lateMatch = findBestCandidateMatch(
+            [...(latestRam.activePreviewPage ? [latestRam.activePreviewPage] : []), ...(Array.isArray(latestRam.landingPages) ? latestRam.landingPages : [])],
+            orderedCandidates,
+            deletedIds
+          );
+          if (lateMatch) bestPage = lateMatch;
+        }
+
         if (bestPage && isMounted) {
           setLp(bestPage);
           setLoading(false);
@@ -545,44 +655,25 @@ function PublicLPPage() {
         }
 
         // =====================================================================
-        // PASSO 4: RESOLUÇÃO EM TEMPLATES PRÉ-CONFIGURADOS (APENAS SE ID EXATO OU ÍNDICE NUMÉRICO)
+        // PASSO 4: RESOLUÇÃO EM TEMPLATES PRÉ-CONFIGURADOS
         // =====================================================================
-        const numIdx = parseInt(id, 10);
-        if (!isNaN(numIdx) && numIdx > 0 && numIdx <= PRESET_TEMPLATES.length) {
-          const presetByIndex = PRESET_TEMPLATES[numIdx - 1];
-          if (presetByIndex && isMounted) {
-            setLp(presetByIndex);
+        for (const cand of orderedCandidates) {
+          const cNorm = normalizeSlug(cand);
+          const presetMatch = PRESET_TEMPLATES.find((p) => p.id === cand || p.slug === cand || normalizeSlug(p.id) === cNorm);
+          if (presetMatch && isMounted) {
+            setLp(presetMatch);
             setLoading(false);
-            recordVisitForLP(presetByIndex).catch(() => {});
+            recordVisitForLP(presetMatch).catch(() => {});
             return;
           }
-        }
-
-        const presetMatch = PRESET_TEMPLATES.find((p) => {
-          if (p.id === id || p.slug === id) return true;
-          if (normalizeSlug(p.id) === normId) return true;
-          return false;
-        });
-
-        if (presetMatch && isMounted) {
-          setLp(presetMatch);
-          setLoading(false);
-          recordVisitForLP(presetMatch).catch(() => {});
-          return;
-        }
-
-        const aiTemplates = getInitialAILandingPages();
-        const aiMatch = aiTemplates.find((p) => {
-          if (p.id === id || p.slug === id) return true;
-          if (normalizeSlug(p.id) === normId) return true;
-          return false;
-        });
-
-        if (aiMatch && isMounted) {
-          setLp(aiMatch);
-          setLoading(false);
-          recordVisitForLP(aiMatch).catch(() => {});
-          return;
+          const aiTemplates = getInitialAILandingPages();
+          const aiMatch = aiTemplates.find((p) => p.id === cand || p.slug === cand || normalizeSlug(p.id) === cNorm);
+          if (aiMatch && isMounted) {
+            setLp(aiMatch);
+            setLoading(false);
+            recordVisitForLP(aiMatch).catch(() => {});
+            return;
+          }
         }
 
         // Se não encontrou de forma alguma
@@ -647,19 +738,14 @@ function PublicLPPage() {
     const unsubscribe = cloudStore.subscribe(() => {
       if (!isMounted || !id) return;
       const deletedSet = new Set(getDeletedLandingPageIds());
-      if (deletedSet.has(id)) return;
-      const normId = normalizeSlug(id);
+      const ordered = getOrderedCandidatesForId(id);
+      if (ordered.every((c) => deletedSet.has(c))) return;
       const db = cloudStore.getState();
-      const matches = (p: any) => {
-        if (!p || deletedSet.has(p.id) || deletedSet.has(p.slug)) return false;
-        if (p.id === id || p.slug === id || p.previewToken === id || p.originalId === id) return true;
-        if (p.name && normalizeSlug(p.name) === normId) return true;
-        if (p.title && normalizeSlug(p.title) === normId) return true;
-        return false;
-      };
-      const liveMatch =
-        (db.activePreviewPage && matches(db.activePreviewPage) ? db.activePreviewPage : null) ||
-        (Array.isArray(db.landingPages) ? db.landingPages.find(matches) : null);
+      const liveMatch = findBestCandidateMatch(
+        [...(db.activePreviewPage ? [db.activePreviewPage] : []), ...(Array.isArray(db.landingPages) ? db.landingPages : [])],
+        ordered,
+        deletedSet
+      );
       if (liveMatch) {
         setLp((prev: any) => {
           if (!prev) return liveMatch;
@@ -786,20 +872,27 @@ function PublicLPPage() {
     setAssignedSurvey(undefined);
   }, [lp?.surveyId, (lp as any)?.config?.surveyId, (lp as any)?.minSurveyId, (lp as any)?.survey_id, lp?.quiz, surveys]);
 
-  // Verifica se há parâmetros de pesquisa/cadastro na URL para abrir o fluxo do sistema
+  // Verifica se há parâmetros ou sufixo de pesquisa/cadastro na URL para abrir o fluxo do sistema
   const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-  const hasSurveyParam = searchParams ? (
-    searchParams.get("survey") === "true" ||
-    searchParams.get("cadastro") === "true" ||
-    searchParams.get("register") === "true" ||
-    searchParams.get("open_survey") === "true" ||
-    searchParams.get("leads") === "true" ||
-    searchParams.get("pesquisa") === "true" ||
-    searchParams.get("acao") === "cadastro" ||
-    searchParams.get("action") === "register" ||
-    searchParams.get("acao") === "pesquisa" ||
-    searchParams.get("form") === "true"
-  ) : false;
+  const resolvedPathTrack = typeof window !== "undefined"
+    ? resolvePathTracking(window.location.pathname, lp?.slug || parsedToken.strippedSlug)
+    : { channelDef: null, isActionSuffix: false };
+  const hasSurveyParam = Boolean(
+    (searchParams && (
+      searchParams.get("survey") === "true" ||
+      searchParams.get("cadastro") === "true" ||
+      searchParams.get("register") === "true" ||
+      searchParams.get("open_survey") === "true" ||
+      searchParams.get("leads") === "true" ||
+      searchParams.get("pesquisa") === "true" ||
+      searchParams.get("acao") === "cadastro" ||
+      searchParams.get("action") === "register" ||
+      searchParams.get("acao") === "pesquisa" ||
+      searchParams.get("form") === "true"
+    )) ||
+    resolvedPathTrack.isActionSuffix ||
+    parsedToken.isActionSuffix
+  );
 
   // Helper para formatar e mesclar parâmetros UTM na URL externa
   const buildRedirectUrl = (targetUrl: string, currentSearch: string) => {
@@ -903,7 +996,7 @@ function PublicLPPage() {
       // Caso 1A: Redirecionamento automático e limpo para evitar iframes/cortes
       return (
         <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center text-white font-bold gap-6 p-6 text-center select-none relative overflow-hidden">
-          <LPTrackingCapture />
+          <LPTrackingCapture lpSlug={lp?.slug} />
           {/* Círculos abstratos de iluminação */}
           <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[500px] h-[500px] bg-purple-600/10 rounded-full blur-[120px] pointer-events-none" />
           <div className="absolute bottom-1/4 left-1/3 w-[300px] h-[300px] bg-blue-500/10 rounded-full blur-[100px] pointer-events-none" />
@@ -946,30 +1039,40 @@ function PublicLPPage() {
     }
 
     // Caso 1B: Cadastro/Pesquisa Ativada (Se houver pesquisa vinculada, abre DeepFindSurveyViewer; se não houver, abre formulário direto de alta conversão)
+    const surveyReturnPath = `/${encodeURIComponent(lp?.slug || parsedToken.baseTokenWithoutAction || parsedToken.strippedSlug || id)}`;
     if (!assignedSurvey) {
       return (
         <div className="min-h-screen w-full relative flex flex-col bg-zinc-950 text-white selection:bg-purple-600/30">
-          <LPTrackingCapture />
+          <LPTrackingCapture lpSlug={lp?.slug} />
           {/* Efeitos visuais modernos ao fundo */}
           <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-purple-600/10 rounded-full blur-[140px] pointer-events-none -mr-40 -mt-40" />
           <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[120px] pointer-events-none -ml-40 -mb-40" />
 
           <div className="max-w-xl mx-auto w-full p-4 md:p-8 flex-1 flex flex-col justify-center relative z-10">
-            <DirectExternalLeadForm 
-              lp={lp} 
-              pipelines={pipelines} 
-              onComplete={() => {
-                toast.success("✅ Inscrição realizada com sucesso!");
-              }}
-            />
+            <LPContentErrorBoundary lpId={id} returnPath={surveyReturnPath} mode="render">
+              <DirectExternalLeadForm 
+                lp={lp} 
+                pipelines={pipelines} 
+                onComplete={() => {
+                  toast.success("✅ Inscrição realizada com sucesso!");
+                }}
+              />
+            </LPContentErrorBoundary>
           </div>
         </div>
       );
     }
 
+    const externalSurveyTrack = parseUtm(
+      typeof window !== "undefined" ? window.location.search : "",
+      undefined,
+      typeof window !== "undefined" ? window.location.pathname : "",
+      lp?.slug
+    );
+
     return (
       <div className="min-h-screen w-full relative flex flex-col bg-zinc-950 text-white selection:bg-purple-600/30">
-        <LPTrackingCapture />
+        <LPTrackingCapture lpSlug={lp?.slug} />
         
         {/* Efeitos visuais modernos ao fundo */}
         <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-purple-600/5 rounded-full blur-[140px] pointer-events-none -mr-40 -mt-40" />
@@ -998,7 +1101,7 @@ function PublicLPPage() {
             </div>
 
             <div className="rounded-2xl overflow-hidden bg-zinc-950/40 border border-zinc-800/80 p-1">
-              <LPContentErrorBoundary lpId={id}>
+              <LPContentErrorBoundary lpId={id} returnPath={surveyReturnPath} mode="survey">
               <Suspense
                 fallback={
                   <div className="py-12 flex items-center justify-center text-zinc-400">
@@ -1008,6 +1111,12 @@ function PublicLPPage() {
               >
                 <DeepFindSurveyViewer
                   survey={assignedSurvey}
+                  leadData={{
+                    landingPageId: lp.id,
+                    landingPageTitle: lp.name || lp.title || "",
+                    source: externalSurveyTrack.source !== "direct" ? externalSurveyTrack.source : undefined,
+                    utm: externalSurveyTrack.utm,
+                  }}
                   autoReturnSeconds={5}
                   onReturnToLp={
                     lp?.externalUrl &&
@@ -1023,7 +1132,12 @@ function PublicLPPage() {
                   }
                 onComplete={async (answers, score, contactInfo) => {
                   const tracking = getStoredTracking();
-                  const { source, utm } = parseUtm(typeof window !== "undefined" ? window.location.search : "");
+                  const { source, utm } = parseUtm(
+                    typeof window !== "undefined" ? window.location.search : "",
+                    undefined,
+                    typeof window !== "undefined" ? window.location.pathname : "",
+                    lp?.slug
+                  );
                   const safePipelines = Array.isArray(pipelines) ? pipelines : [];
                   const defaultPipeline = safePipelines.find((p) => p?.name?.toUpperCase().includes("PROSPECÇÃO")) || safePipelines[0];
                   const effectiveSource = source || utm?.utm_source || "direct";
@@ -1192,13 +1306,14 @@ function PublicLPPage() {
   // ============================================================================
   // CASO 2: MOTOR COMET DE ALTA CONVERSÃO (CRO COM GRAVAÇÃO INTEGRADA DE LEADS)
   // ============================================================================
-  const cometPage = ensureCometLP(lp);
+  const lpThemeCandidate = lp?.theme && typeof lp.theme === "object" ? lp.theme?.mode : lp?.theme;
+  const isDarkTheme = lpThemeCandidate !== "light";
 
   return (
-    <div className={cn("min-h-screen w-full relative", cometPage.theme === "dark" ? "bg-zinc-950 text-white" : "bg-white text-zinc-900")}>
-      <LPTrackingCapture />
+    <div className={cn("min-h-screen w-full relative", isDarkTheme ? "bg-zinc-950 text-white" : "bg-white text-zinc-900")}>
+      <LPTrackingCapture lpSlug={lp?.slug} />
 
-      <LPContentErrorBoundary lpId={id}>
+      <LPContentErrorBoundary lpId={id} returnPath={`/${encodeURIComponent(lp?.slug || parsedToken.baseTokenWithoutAction || parsedToken.strippedSlug || id)}`} mode="render">
       <Suspense
         fallback={
           <div className="min-h-screen flex items-center justify-center">
@@ -1206,12 +1321,18 @@ function PublicLPPage() {
           </div>
         }
       >
-        <LandingPageRenderer
-          page={cometPage}
+        <SafeCometLPRenderer
+          lp={lp}
           assignedSurvey={assignedSurvey}
-        onLeadSubmit={async (lead) => {
+          onLeadSubmit={async (lead: any) => {
+            const cometPage = ensureCometLP(lp);
           const tracking = getStoredTracking();
-          const { source, utm } = parseUtm(typeof window !== "undefined" ? window.location.search : "");
+          const { source, utm } = parseUtm(
+            typeof window !== "undefined" ? window.location.search : "",
+            undefined,
+            typeof window !== "undefined" ? window.location.pathname : "",
+            lp?.slug
+          );
           const safePipelines = Array.isArray(pipelines) ? pipelines : [];
           const defaultPipeline = safePipelines.find((p) => p?.name?.toUpperCase().includes("PROSPECÇÃO")) || safePipelines[0];
 
@@ -1433,11 +1554,30 @@ function PublicLPPage() {
           } catch {}
 
           toast.success("✅ Dados enviados com sucesso! Entraremos em contato em breve.");
-        }}
-      />
+          }}
+        />
       </Suspense>
       </LPContentErrorBoundary>
     </div>
+  );
+}
+
+function SafeCometLPRenderer({
+  lp,
+  assignedSurvey,
+  onLeadSubmit,
+}: {
+  lp: any;
+  assignedSurvey: any;
+  onLeadSubmit: (lead: any) => Promise<void>;
+}) {
+  const cometPage = ensureCometLP(lp);
+  return (
+    <LandingPageRenderer
+      page={cometPage}
+      assignedSurvey={assignedSurvey}
+      onLeadSubmit={onLeadSubmit}
+    />
   );
 }
 
@@ -1474,7 +1614,12 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
     setWhatsapp(v);
   };
 
-  const { source, utm } = parseUtm(typeof window !== "undefined" ? window.location.search : "");
+  const { source, utm } = parseUtm(
+    typeof window !== "undefined" ? window.location.search : "",
+    undefined,
+    typeof window !== "undefined" ? window.location.pathname : "",
+    lp?.slug
+  );
   const tracking = getStoredTracking();
   const effectiveSource = source || utm?.utm_source || "direct";
 
@@ -1714,6 +1859,14 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
       const target = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
       window.location.assign(target);
       return;
+    }
+    if (typeof window !== "undefined") {
+      const curPath = window.location.pathname || "";
+      const tok = parseShortLpToken(curPath.replace(/^\/+/, "").split("/")[0] || "");
+      if (tok.isActionSuffix && tok.baseTokenWithoutAction) {
+        window.location.assign(`/${encodeURIComponent(tok.baseTokenWithoutAction)}`);
+        return;
+      }
     }
     setIsSubmitted(false);
     setReturnSeconds(5);

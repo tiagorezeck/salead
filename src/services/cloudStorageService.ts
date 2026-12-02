@@ -18,6 +18,7 @@ import { DEFAULT_LEAD_ROUTING_CONFIG, type LeadRoutingConfig } from "@/lib/lead-
 import { SURVEY_PRESETS } from "@/lib/survey-templates";
 import { createStarterAgendaSeed } from "@/lib/agenda-seed";
 import { normalizeWeekdayList } from "@/lib/agenda-engine";
+import { parseShortLpToken } from "@/lib/lp-short-links";
 import {
   getDriveConfig,
   initializeSharedDriveConfig,
@@ -1349,26 +1350,41 @@ class CloudStorageService {
     options: { preferSheets?: boolean; bypassCache?: boolean } = {}
   ): Promise<LandingPage | null> {
     if (!idOrSlug) return null;
-    const cleanTarget = decodeURIComponent(idOrSlug).trim().toLowerCase();
+    const rawTarget = decodeURIComponent(idOrSlug).trim();
+    const cleanTarget = rawTarget.toLowerCase();
+    const parsedTarget = parseShortLpToken(rawTarget);
+    const orderedCandidates = Array.from(
+      new Set(
+        [
+          cleanTarget,
+          parsedTarget.isActionSuffix ? parsedTarget.baseTokenWithoutAction.toLowerCase() : "",
+          parsedTarget.strippedSlug ? parsedTarget.strippedSlug.toLowerCase() : "",
+        ].filter(Boolean)
+      )
+    );
 
     const findBestInList = (list: any[]) => {
-      const matches = (list || []).filter(
-        (p) =>
-          p &&
-          !isCorruptedLeadAsLp(p) &&
-          (String(p.id || "").toLowerCase() === cleanTarget ||
-            String(p.originalId || "").toLowerCase() === cleanTarget ||
-            String(p.previewToken || "").toLowerCase() === cleanTarget ||
-            String(p.slug || "").toLowerCase() === cleanTarget)
-      );
-      if (matches.length === 0) return null;
-      matches.sort((a, b) => {
-        const aFull = hasFullLpContentCloud(a) ? 1 : 0;
-        const bFull = hasFullLpContentCloud(b) ? 1 : 0;
-        if (bFull !== aFull) return bFull - aFull;
-        return getLpTimestampMs(b) - getLpTimestampMs(a);
-      });
-      return matches[0];
+      for (const cand of orderedCandidates) {
+        const matches = (list || []).filter(
+          (p) =>
+            p &&
+            !isCorruptedLeadAsLp(p) &&
+            (String(p.id || "").toLowerCase() === cand ||
+              String(p.originalId || "").toLowerCase() === cand ||
+              String(p.previewToken || "").toLowerCase() === cand ||
+              String(p.slug || "").toLowerCase() === cand)
+        );
+        if (matches.length > 0) {
+          matches.sort((a, b) => {
+            const aFull = hasFullLpContentCloud(a) ? 1 : 0;
+            const bFull = hasFullLpContentCloud(b) ? 1 : 0;
+            if (bFull !== aFull) return bFull - aFull;
+            return getLpTimestampMs(b) - getLpTimestampMs(a);
+          });
+          return matches[0];
+        }
+      }
+      return null;
     };
 
     const fromPreviewRam =
@@ -1410,7 +1426,7 @@ class CloudStorageService {
         if (typeof window === "undefined") return null;
         try {
           const controller = new AbortController();
-          const t = setTimeout(() => controller.abort(), options.preferSheets ? 7500 : 4400);
+          const t = setTimeout(() => controller.abort(), options.preferSheets ? 8000 : 3800);
           const qs = options.preferSheets
             ? `?forceSheets=1&t=${Date.now()}`
             : options.bypassCache
@@ -1479,8 +1495,30 @@ class CloudStorageService {
         if (apiLp && hasFullLpContentCloud(apiLp)) {
           return mergeAndStore(apiLp);
         }
-        // Só consulta Drive direto no navegador se o servidor falhou ou retornou incompleto
-        const driveLp = await fetchDirectDrive().catch(() => null);
+        // Se já temos registro parcial (ex: título/slug/heroModel) da API ou RAM, salva imediatamente na RAM e limita espera no Drive
+        if (apiLp) {
+          mergeAndStore(apiLp);
+        }
+        const drivePromise = fetchDirectDrive().catch(() => null);
+        if (apiLp || fromRam) {
+          const driveLp = await Promise.race([
+            drivePromise,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+          ]);
+          if (driveLp && hasFullLpContentCloud(driveLp)) {
+            return mergeAndStore(driveLp);
+          }
+          drivePromise.then((lateDriveLp) => {
+            if (lateDriveLp && hasFullLpContentCloud(lateDriveLp)) {
+              mergeAndStore(lateDriveLp);
+            }
+          });
+          return mergeAndStore(driveLp || apiLp || fromRam);
+        }
+        const driveLp = await Promise.race([
+          drivePromise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2600)),
+        ]);
         return mergeAndStore(driveLp || apiLp);
       }
 

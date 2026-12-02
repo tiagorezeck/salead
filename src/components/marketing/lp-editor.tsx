@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { PublicRenderer } from "@/modules/landing-pages/renderer/PublicRenderer";
 import { TrackingPanel } from "@/modules/landing-pages/components/TrackingPanel";
+import { buildShortLpUrl } from "@/lib/lp-short-links";
 import { useLPVisualHistory } from "./visual-canvas/useLPVisualHistory";
 import { InteractiveVisualCanvas } from "./visual-canvas/InteractiveVisualCanvas";
 import { LayersPanel } from "./visual-canvas/LayersPanel";
@@ -582,7 +583,12 @@ export function LPEditor({ lp, onClose, onSave }: LPEditorProps) {
     }
   };
 
-  const currentGeneratedUrl = `${window.location.origin}/lp/${form.slug || form.id}?utm_source=${form.utmSource}&utm_medium=${form.utmMedium}&utm_campaign=${form.utmCampaign}`;
+  const currentGeneratedUrl = buildShortLpUrl({
+    origin: typeof window !== "undefined" ? window.location.origin : "http://localhost:3000",
+    slugOrId: form.slug || form.id,
+    source: form.utmSource,
+    campaign: form.utmCampaign,
+  });
 
   return (
     <div className="fixed inset-0 bg-[#0E0F12] text-[#F5F6F8] z-[100] flex flex-col font-sans select-none animate-in fade-in duration-200">
@@ -736,7 +742,7 @@ export function LPEditor({ lp, onClose, onSave }: LPEditorProps) {
 
           {/* Botão Ver LP */}
           <a
-            href={`/lp/${form.slug || form.id}`}
+            href={`/${encodeURIComponent(form.slug || form.id)}`}
             target="_blank"
             rel="noreferrer"
             className="h-9 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white/90 flex items-center gap-1.5 transition-all"
@@ -2396,7 +2402,7 @@ export function LPEditor({ lp, onClose, onSave }: LPEditorProps) {
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-black text-white/60 uppercase tracking-widest">SLUG / URL AMIGÁVEL</label>
                   <div className="flex items-center bg-[#181B22] border border-white/10 rounded-xl px-3 py-2 text-xs text-white/50">
-                    <span>/lp/</span>
+                    <span>/</span>
                     <input
                       type="text"
                       value={form.slug || ""}

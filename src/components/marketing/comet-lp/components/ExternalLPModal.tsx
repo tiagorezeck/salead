@@ -1,12 +1,13 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { X, Globe, Link as LinkIcon, ClipboardList, Check, ArrowRight, ShieldCheck, Sparkles, Loader2, Image as ImageIcon, ExternalLink, Code2, Copy } from "lucide-react";
 import { toast } from "sonner";
+import { generateShortLpSlug, normalizeSlugBasic } from "@/lib/lp-short-links";
 
 interface ExternalLPModalProps {
   isOpen: boolean;
   onClose: () => void;
   surveys: any[];
-  onSaveExternalLP: (data: { name: string; externalUrl: string; surveyId?: string; bannerUrl?: string; description?: string }) => void;
+  onSaveExternalLP: (data: { name: string; slug?: string; externalUrl: string; surveyId?: string; bannerUrl?: string; description?: string }) => void;
 }
 
 export const ExternalLPModal: React.FC<ExternalLPModalProps> = ({
@@ -16,6 +17,8 @@ export const ExternalLPModal: React.FC<ExternalLPModalProps> = ({
   onSaveExternalLP,
 }) => {
   const [name, setName] = useState("");
+  const [customSlug, setCustomSlug] = useState("");
+  const [slugEdited, setSlugEdited] = useState(false);
   const [externalUrl, setExternalUrl] = useState("");
   const [surveyId, setSurveyId] = useState("");
   const [isScraping, setIsScraping] = useState(false);
@@ -27,6 +30,13 @@ export const ExternalLPModal: React.FC<ExternalLPModalProps> = ({
     domain?: string;
   } | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const computedSlug = useMemo(() => {
+    if (slugEdited && customSlug.trim()) {
+      return normalizeSlugBasic(customSlug) || generateShortLpSlug(name || "lp");
+    }
+    return name.trim() ? generateShortLpSlug(name.trim()) : "";
+  }, [slugEdited, customSlug, name]);
 
   if (!isOpen) return null;
 
@@ -78,6 +88,7 @@ export const ExternalLPModal: React.FC<ExternalLPModalProps> = ({
 
     onSaveExternalLP({
       name: name.trim(),
+      slug: computedSlug || generateShortLpSlug(name.trim()),
       externalUrl: externalUrl.trim(),
       surveyId: surveyId || undefined,
       bannerUrl: scrapedData?.image,
@@ -89,6 +100,8 @@ export const ExternalLPModal: React.FC<ExternalLPModalProps> = ({
   const systemWebhook = typeof window !== "undefined" 
     ? `${window.location.origin}/api/submit-lead` 
     : "https://seu-dominio.com/api/submit-lead";
+
+  const previewOrigin = typeof window !== "undefined" ? window.location.origin : "https://seudominio.com";
 
   const handleCopyWebhook = () => {
     navigator.clipboard.writeText(systemWebhook);
@@ -189,8 +202,29 @@ export const ExternalLPModal: React.FC<ExternalLPModalProps> = ({
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Ex: Landing Page de Lançamento (WordPress / Webflow)"
+              placeholder="Ex: Mentoria de Liderança"
               className="w-full bg-background border border-border focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors shadow-sm"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-foreground">Link Curto (Slug)</label>
+              {computedSlug && (
+                <span className="text-[10px] font-mono text-blue-600 dark:text-blue-400 truncate max-w-[260px]">
+                  {previewOrigin}/{computedSlug}
+                </span>
+              )}
+            </div>
+            <input
+              type="text"
+              value={slugEdited ? customSlug : computedSlug}
+              onChange={(e) => {
+                setSlugEdited(true);
+                setCustomSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-"));
+              }}
+              placeholder="mentoria-de-lideranca"
+              className="w-full bg-background border border-border focus:border-blue-500 rounded-xl px-3.5 py-2 text-xs font-mono text-foreground placeholder:text-muted-foreground outline-none transition-colors shadow-sm"
             />
           </div>
 

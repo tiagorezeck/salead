@@ -239,10 +239,12 @@ export function DeepFindSurveyViewer({
   const handleTextAnswer = (text: string) => {
     if (!currentQ) return;
     const qKey = currentQ.id || `q_${currentIdx}`;
-    setAnswers(prev => ({
-      ...prev,
-      [qKey]: text
-    }));
+    const next = {
+      ...answersRef.current,
+      [qKey]: text,
+    };
+    answersRef.current = next;
+    setAnswers(next);
   };
 
   const calculateScoreAndTemperature = (ansMap: Record<string, any> = answers) => {
@@ -672,10 +674,10 @@ export function DeepFindSurveyViewer({
           }
         })();
 
-        // Aguarda no máximo 1800ms pelas rotas rápidas da API para exibir a tela de agradecimento sem travar
+        // Aguarda no máximo 350ms pelas rotas rápidas da API (keepalive garante entrega em background) para exibir a tela de agradecimento sem travar
         await Promise.race([
           apiCallsPromise,
-          new Promise((resolve) => window.setTimeout(resolve, 1800)),
+          new Promise((resolve) => window.setTimeout(resolve, 350)),
         ]);
 
         setIsSubmitted(true);

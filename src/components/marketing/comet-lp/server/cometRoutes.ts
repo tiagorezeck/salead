@@ -7,16 +7,36 @@ import { generateAdaptiveLandingPage } from "../utils/adaptiveGenerator";
 import { SURVEY_PRESETS } from "../../../../lib/survey-templates";
 import { GLOBAL_GAS_CONFIG, normalizeGasUrl } from "../../../../config/gasConfig";
 import { PRESET_TEMPLATES } from "../data/templates";
+import { parseShortLpToken } from "../../../../lib/lp-short-links";
 function isUUID(str?: string): boolean {
   if (!str) return false;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
 }
 
 const DATA_DIR = process.env.VERCEL ? path.join("/tmp", "comet-data") : path.join(process.cwd(), "data");
+const SEED_DATA_DIR = path.join(process.cwd(), "data");
 const LP_DATA_FILE = path.join(DATA_DIR, "landing_pages.json");
 const SURVEYS_DATA_FILE = path.join(DATA_DIR, "surveys.json");
 const RESPONSES_DATA_FILE = path.join(DATA_DIR, "survey_responses.json");
 const LEADS_DATA_FILE = path.join(DATA_DIR, "leads_submissions.json");
+
+function readJsonArrayWithFallback(targetFile: string): any[] | null {
+  const seedFile = path.join(SEED_DATA_DIR, path.basename(targetFile));
+  const candidates = targetFile === seedFile ? [targetFile] : [targetFile, seedFile];
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (e) {
+      console.warn(`Failed to read/parse ${candidate}, trying fallback:`, e);
+    }
+  }
+  return null;
+}
 
 // In-memory caches for sub-millisecond response times
 let memoryLps: any[] | null = null;
@@ -31,30 +51,34 @@ function ensureDataDir() {
   }
 }
 
+const pendingFileWrites = new Map<string, Promise<void>>();
+
 function scheduleBackgroundWrite(filePath: string, data: any) {
-  setImmediate(async () => {
-    try {
-      ensureDataDir();
-      const tmpPath = `${filePath}.tmp.${Date.now()}`;
-      await fs.promises.writeFile(tmpPath, JSON.stringify(data, null, 2), "utf-8");
-      await fs.promises.rename(tmpPath, filePath);
-    } catch (err) {
-      console.warn(`Background safe write notice for ${filePath}:`, err);
-    }
-  });
+  const prev = pendingFileWrites.get(filePath) || Promise.resolve();
+  const serialized = JSON.stringify(data, null, 2);
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      try {
+        ensureDataDir();
+        const tmpPath = `${filePath}.tmp.${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        await fs.promises.writeFile(tmpPath, serialized, "utf-8");
+        await fs.promises.rename(tmpPath, filePath);
+      } catch (err) {
+        console.warn(`Background safe write notice for ${filePath}:`, err);
+      }
+    });
+  pendingFileWrites.set(filePath, next);
 }
 
 function readStoredLeads(): any[] {
   if (memoryLeads) return memoryLeads;
   try {
     ensureDataDir();
-    if (fs.existsSync(LEADS_DATA_FILE)) {
-      const raw = fs.readFileSync(LEADS_DATA_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        memoryLeads = parsed;
-        return memoryLeads;
-      }
+    const parsed = readJsonArrayWithFallback(LEADS_DATA_FILE);
+    if (Array.isArray(parsed)) {
+      memoryLeads = parsed;
+      return memoryLeads;
     }
   } catch (e) {
     console.error("Failed to read stored leads submissions:", e);
@@ -76,6 +100,27 @@ function normalizeSlugServer(str?: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+function getOrderedLpLookupCandidates(tokenOrId: string): string[] {
+  const raw = String(tokenOrId || "").trim();
+  if (!raw) return [];
+  const parsed = parseShortLpToken(raw);
+  const candidates: string[] = [];
+  const push = (val?: string | null) => {
+    const clean = String(val || "").trim();
+    if (clean && !candidates.includes(clean)) {
+      candidates.push(clean);
+    }
+  };
+  push(raw);
+  if (parsed.isActionSuffix && parsed.baseTokenWithoutAction) {
+    push(parsed.baseTokenWithoutAction);
+  }
+  if (parsed.strippedSlug) {
+    push(parsed.strippedSlug);
+  }
+  return candidates;
 }
 
 const DEFAULT_INITIAL_LANDING_PAGES: any[] = [
@@ -434,14 +479,11 @@ function readStoredLandingPages(): any[] {
   }
   try {
     ensureDataDir();
-    if (fs.existsSync(LP_DATA_FILE)) {
-      const raw = fs.readFileSync(LP_DATA_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const cleaned = parsed.filter((p) => !isCorruptedLeadRowAsLp(p)).map(normalizeLpServer);
-        memoryLps = cleaned;
-        return memoryLps;
-      }
+    const parsed = readJsonArrayWithFallback(LP_DATA_FILE);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const cleaned = parsed.filter((p) => !isCorruptedLeadRowAsLp(p)).map(normalizeLpServer);
+      memoryLps = cleaned;
+      return memoryLps;
     }
     memoryLps = [];
     return memoryLps;
@@ -490,12 +532,9 @@ function readStoredSurveys(): any[] {
   let surveysList: any[] = [];
   try {
     ensureDataDir();
-    if (fs.existsSync(SURVEYS_DATA_FILE)) {
-      const raw = fs.readFileSync(SURVEYS_DATA_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        surveysList = parsed;
-      }
+    const parsed = readJsonArrayWithFallback(SURVEYS_DATA_FILE);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      surveysList = parsed;
     }
   } catch (e) {
     console.error("Failed to read stored surveys:", e);
@@ -523,13 +562,10 @@ function readStoredSurveyResponses(): any[] {
   if (memoryResponses) return memoryResponses;
   try {
     ensureDataDir();
-    if (fs.existsSync(RESPONSES_DATA_FILE)) {
-      const raw = fs.readFileSync(RESPONSES_DATA_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        memoryResponses = parsed;
-        return memoryResponses;
-      }
+    const parsed = readJsonArrayWithFallback(RESPONSES_DATA_FILE);
+    if (Array.isArray(parsed)) {
+      memoryResponses = parsed;
+      return memoryResponses;
     }
   } catch (e) {
     console.error("Failed to read stored survey responses:", e);
@@ -1067,74 +1103,116 @@ function revalidatePublicLpInBackground(rawId: string) {
 // Unified resolver: busca na memória, disco e nuvem com Stale-While-Revalidate (SWR < 50ms)
 export async function findLandingPageAnywhere(tokenOrId: string, options?: { bypassCache?: boolean; forceSheets?: boolean; skipSingleGasFetch?: boolean }): Promise<any | null> {
   if (!tokenOrId) return null;
-  const rawId = tokenOrId.trim();
-  const normId = rawId.toLowerCase();
-  const slugId = normalizeSlugServer(rawId);
+  const candidates = getOrderedLpLookupCandidates(tokenOrId);
+  if (candidates.length === 0) return null;
   const bypassCache = Boolean(options?.bypassCache);
   const forceSheets = Boolean(options?.forceSheets);
 
-  const matches = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
+  const pickBestLocalForToken = (tok: string): { winner: any | null; candidates: any[] } => {
+    const rawId = tok.trim();
+    const normId = rawId.toLowerCase();
+    const slugId = normalizeSlugServer(rawId);
+    const matches = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
 
-  // 1. Memória ultra-rápida + Disco persistente do servidor (< 5ms)
-  const memMatches = Array.from(new Set(Array.from(previewPagesStore.values()))).filter(matches);
-  const directMem =
-    previewPagesStore.get(rawId) ||
-    previewPagesStore.get(normId) ||
-    previewPagesStore.get(slugId);
-  if (directMem && matches(directMem) && !memMatches.includes(directMem)) {
-    memMatches.push(directMem);
+    const memMatches = Array.from(new Set(Array.from(previewPagesStore.values()))).filter(matches);
+    const directMem =
+      previewPagesStore.get(rawId) ||
+      previewPagesStore.get(normId) ||
+      previewPagesStore.get(slugId);
+    if (directMem && matches(directMem) && !memMatches.includes(directMem)) {
+      memMatches.push(directMem);
+    }
+    const diskPages = readStoredLandingPages().filter(matches);
+    const localCandidates = [...memMatches, ...diskPages];
+    return {
+      winner: pickBestNormalizedLpServer(localCandidates),
+      candidates: localCandidates,
+    };
+  };
+
+  let localWinner: any | null = null;
+  let localMatchedToken = candidates[0];
+  const allLocalCandidates: any[] = [];
+  for (const tok of candidates) {
+    const res = pickBestLocalForToken(tok);
+    allLocalCandidates.push(...res.candidates);
+    if (!localWinner && res.winner) {
+      localWinner = res.winner;
+      localMatchedToken = tok;
+      if (hasFullLpContentServer(localWinner)) break;
+    }
   }
-  const diskPages = readStoredLandingPages().filter(matches);
-  const localCandidates = [...memMatches, ...diskPages];
-  const localWinner = pickBestNormalizedLpServer(localCandidates);
 
   // SWR: Se já temos versão completa em RAM/disco e não pediu força total da planilha, entrega imediato!
   if (!forceSheets && localWinner && hasFullLpContentServer(localWinner)) {
     const ageMs = Date.now() - Number(localWinner._serverFetchedAt || localWinner._previewSavedAt || 0);
     if (bypassCache || ageMs > 15000) {
-      revalidatePublicLpInBackground(rawId);
+      revalidatePublicLpInBackground(localWinner.slug || localMatchedToken);
     }
     return localWinner;
   }
 
   // 2. Cache Miss no servidor: busca rápida unitária no GAS (apenas se ainda não tentada)
   if (!options?.skipSingleGasFetch) {
-    const gasSingle = await fetchSinglePublicLpFromGasServer(rawId, {
-      forceNoCache: forceSheets,
-      timeoutMs: 4600,
-    });
-    if (gasSingle?.page && hasFullLpContentServer(gasSingle.page)) {
-      return gasSingle.page;
+    const gasTargets = candidates.slice(0, 3);
+    const gasResults = await Promise.all(
+      gasTargets.map((tok) =>
+        fetchSinglePublicLpFromGasServer(tok, {
+          forceNoCache: forceSheets,
+          timeoutMs: 4600,
+        })
+      )
+    );
+    const gasWinner = gasResults.find((r) => r?.page && hasFullLpContentServer(r.page));
+    if (gasWinner?.page) {
+      return gasWinner.page;
     }
   }
 
   // 3. Fallback DB nuvem (apenas lê cloudDbCache se já aquecido, ou busca caso não tenha tentado GAS ainda)
   const cloudDb = (cloudDbCache?.data) || (!options?.skipSingleGasFetch ? await fetchCloudDbFromGasServer(false).catch(() => null) : null);
-  const cloudMatched: any[] = [];
   if (cloudDb) {
     const deletedSet = new Set(Array.isArray(cloudDb.deletedLpIds) ? cloudDb.deletedLpIds.map(String) : []);
     const cloudCandidates: any[] = [...collectExtraLpConfigsFromPayload(cloudDb)];
     if (Array.isArray(cloudDb.landingPages)) cloudCandidates.push(...cloudDb.landingPages);
     if (Array.isArray(cloudDb.landing_pages)) cloudCandidates.push(...cloudDb.landing_pages);
-    cloudCandidates.forEach((p) => {
-      if (p && !deletedSet.has(String(p.id || "")) && !(p.slug && deletedSet.has(String(p.slug))) && matches(p)) {
-        cloudMatched.push(p);
+
+    for (const tok of candidates) {
+      const rawId = tok.trim();
+      const normId = rawId.toLowerCase();
+      const slugId = normalizeSlugServer(rawId);
+      const matchesTok = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
+      const cloudMatched = cloudCandidates.filter(
+        (p) => p && !deletedSet.has(String(p.id || "")) && !(p.slug && deletedSet.has(String(p.slug))) && matchesTok(p)
+      );
+      const tokWinner = pickBestNormalizedLpServer([
+        ...allLocalCandidates.filter(matchesTok),
+        ...cloudMatched,
+      ]);
+      if (tokWinner) {
+        if (hasFullLpContentServer(tokWinner)) {
+          cachePageEverywhereServer(tokWinner);
+        }
+        return tokWinner;
       }
-    });
-  }
-
-  const winner = pickBestNormalizedLpServer([...localCandidates, ...cloudMatched]);
-  if (winner) {
-    if (hasFullLpContentServer(winner)) {
-      cachePageEverywhereServer(winner);
     }
-    return winner;
   }
 
-  // 4. Presets e templates locais (apenas fallback final, sem poluir previewPagesStore)
-  const fromPreset = PRESET_TEMPLATES.find(matches) || DEFAULT_INITIAL_LANDING_PAGES.find(matches);
-  if (fromPreset) {
-    return normalizeLpServer(fromPreset);
+  const fallbackLocalWinner = pickBestNormalizedLpServer(allLocalCandidates);
+  if (fallbackLocalWinner) {
+    return fallbackLocalWinner;
+  }
+
+  // 4. Presets e templates locais (exato antes de sufixo removido)
+  for (const tok of candidates) {
+    const rawId = tok.trim();
+    const normId = rawId.toLowerCase();
+    const slugId = normalizeSlugServer(rawId);
+    const matchesTok = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
+    const fromPreset = PRESET_TEMPLATES.find(matchesTok) || DEFAULT_INITIAL_LANDING_PAGES.find(matchesTok);
+    if (fromPreset) {
+      return normalizeLpServer(fromPreset);
+    }
   }
 
   return null;
@@ -1488,26 +1566,36 @@ cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
     return res.status(400).json({ error: "Missing tokenOrId" });
   }
 
-  const rawId = tokenOrId.trim();
-  const normId = rawId.toLowerCase();
-  const slugId = normalizeSlugServer(rawId);
+  const candidates = getOrderedLpLookupCandidates(tokenOrId);
   const bypassCache = req.query.nocache === "1" || req.query.nocache === "true";
   const forceSheets = req.query.forceSheets === "1" || req.query.sync === "1";
-  const matchesTarget = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
 
-  // 0. Leitura imediata de Memória RAM + Disco do Servidor (< 15ms)
-  const fastCandidates = Array.from(new Set(Array.from(previewPagesStore.values()))).filter(matchesTarget);
-  const directFast = previewPagesStore.get(rawId) || previewPagesStore.get(normId) || previewPagesStore.get(slugId);
-  if (directFast && matchesTarget(directFast) && !fastCandidates.includes(directFast)) {
-    fastCandidates.push(directFast);
+  let localWinner: any | null = null;
+  let localMatchedToken = candidates[0] || tokenOrId.trim();
+  for (const tok of candidates) {
+    const rawId = tok.trim();
+    const normId = rawId.toLowerCase();
+    const slugId = normalizeSlugServer(rawId);
+    const matchesTarget = (p: any) => lpMatchesTargetServer(p, rawId, normId, slugId);
+
+    const fastCandidates = Array.from(new Set(Array.from(previewPagesStore.values()))).filter(matchesTarget);
+    const directFast = previewPagesStore.get(rawId) || previewPagesStore.get(normId) || previewPagesStore.get(slugId);
+    if (directFast && matchesTarget(directFast) && !fastCandidates.includes(directFast)) {
+      fastCandidates.push(directFast);
+    }
+    const diskMatched = readStoredLandingPages().filter(matchesTarget);
+    const tokWinner = pickBestNormalizedLpServer([...fastCandidates, ...diskMatched]);
+    if (tokWinner) {
+      localWinner = tokWinner;
+      localMatchedToken = tok;
+      if (hasFullLpContentServer(tokWinner)) break;
+    }
   }
-  const diskMatched = readStoredLandingPages().filter(matchesTarget);
-  const localWinner = pickBestNormalizedLpServer([...fastCandidates, ...diskMatched]);
 
   if (!forceSheets && localWinner && hasFullLpContentServer(localWinner)) {
     const ageMs = Date.now() - Number(localWinner._serverFetchedAt || localWinner._previewSavedAt || 0);
     if (bypassCache || ageMs > 15000) {
-      revalidatePublicLpInBackground(rawId);
+      revalidatePublicLpInBackground(localWinner.slug || localMatchedToken);
     }
     return res.json({
       success: true,
@@ -1518,11 +1606,17 @@ cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
     });
   }
 
-  // 1. Cache Miss no servidor (ou forceSheets=1): única consulta deduplicada ao Apps Script
-  const gasResult = await fetchSinglePublicLpFromGasServer(rawId, {
-    forceNoCache: forceSheets,
-    timeoutMs: forceSheets ? 7500 : 4600,
-  });
+  // 1. Cache Miss no servidor (ou forceSheets=1): consulta paralela por candidato (exato primeiro)
+  const gasTargets = candidates.slice(0, 3);
+  const gasResults = await Promise.all(
+    gasTargets.map((tok) =>
+      fetchSinglePublicLpFromGasServer(tok, {
+        forceNoCache: forceSheets,
+        timeoutMs: forceSheets ? 7500 : localWinner ? 1600 : 3200,
+      })
+    )
+  );
+  const gasResult = gasResults.find((r) => r?.page && (hasFullLpContentServer(r.page) || !localWinner)) || gasResults.find((r) => r?.page) || null;
   if (gasResult?.page && (hasFullLpContentServer(gasResult.page) || !localWinner)) {
     const mergedWinner = pickBestNormalizedLpServer([
       ...(localWinner ? [localWinner] : []),
@@ -1536,9 +1630,12 @@ cometLpRouter.get("/api/public/lp/:tokenOrId", async (req, res) => {
       source: "google-cloud",
     });
   }
+  if (localWinner) {
+    revalidatePublicLpInBackground(localWinner.slug || localMatchedToken);
+  }
 
   // 2. Fallback final (sem duplicar chamada GAS já tentada no passo 1)
-  const page = await findLandingPageAnywhere(rawId, { bypassCache: false, forceSheets: false, skipSingleGasFetch: true });
+  const page = await findLandingPageAnywhere(tokenOrId, { bypassCache: false, forceSheets: false, skipSingleGasFetch: true });
   if (page) {
     return res.json({
       success: true,

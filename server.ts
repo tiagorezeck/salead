@@ -232,11 +232,18 @@ interface ServerAgendaStore {
 
 let memoryAgendaStore: ServerAgendaStore | null = null;
 
+const SEED_AGENDA_STORE_FILE = path.join(process.cwd(), "data", "agenda_store.json");
+
 function readAgendaStore(): ServerAgendaStore {
   if (memoryAgendaStore) return memoryAgendaStore;
   try {
-    if (fs.existsSync(AGENDA_STORE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(AGENDA_STORE_FILE, "utf-8"));
+    const fileToRead = fs.existsSync(AGENDA_STORE_FILE)
+      ? AGENDA_STORE_FILE
+      : fs.existsSync(SEED_AGENDA_STORE_FILE)
+        ? SEED_AGENDA_STORE_FILE
+        : null;
+    if (fileToRead) {
+      const parsed = JSON.parse(fs.readFileSync(fileToRead, "utf-8"));
       if (parsed && typeof parsed === "object") {
         memoryAgendaStore = {
           agendaEvents: Array.isArray(parsed.agendaEvents) ? parsed.agendaEvents : [],
@@ -1341,7 +1348,8 @@ if (!process.env.VERCEL) {
 async function setupVite() {
   if (process.env.NODE_ENV !== "production") {
     try {
-      const { createServer: createViteServer } = await import("vite");
+      const vitePkgName = "vite";
+      const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkgName);
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: "spa",

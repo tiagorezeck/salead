@@ -26,7 +26,7 @@ import { AgendaCalendarView } from "@/components/agenda/AgendaCalendarView";
 import { EventListView } from "@/components/agenda/EventListView";
 import { AvailabilityManagerView } from "@/components/agenda/AvailabilityManagerView";
 import { BookingsScheduleView, EventDetailModal } from "@/components/agenda/BookingsScheduleView";
-import { EventModal } from "@/components/agenda/EventModal";
+import { EventModal, type EventModalTab } from "@/components/agenda/EventModal";
 import { FormBuilderView } from "@/components/agenda/FormBuilderView";
 import { QRCodeModal } from "@/components/agenda/QRCodeModal";
 import { createStarterAgendaSeed } from "@/lib/agenda-seed";
@@ -117,6 +117,7 @@ function TasksPage() {
     toggleAgendaBlock,
     updateAgendaBookingStatus,
     rescheduleAgendaBooking,
+    deleteAgendaBooking,
     addAgendaCustomItem,
     updateAgendaCustomItem,
     toggleAgendaCustomItem,
@@ -133,6 +134,7 @@ function TasksPage() {
   // Modals for Events
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<AgendaEvent | null>(null);
+  const [eventModalTab, setEventModalTab] = useState<EventModalTab>("geral");
   const [qrEvent, setQrEvent] = useState<AgendaEvent | null>(null);
 
   // Tarefas tab states
@@ -276,6 +278,7 @@ function TasksPage() {
             type="button"
             onClick={() => {
               setEditingEvent(null);
+              setEventModalTab("geral");
               setEventModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shadow-xs"
@@ -363,6 +366,7 @@ function TasksPage() {
             onSelectBooking={setSelectedBooking}
             onCreateEvent={() => {
               setEditingEvent(null);
+              setEventModalTab("geral");
               setEventModalOpen(true);
             }}
             onOpenBookingsTab={() => setActiveTab("agendamentos")}
@@ -378,6 +382,7 @@ function TasksPage() {
             onClose={() => setSelectedBooking(null)}
             onUpdateStatus={updateAgendaBookingStatus}
             onReschedule={rescheduleAgendaBooking}
+            onDeleteBooking={deleteAgendaBooking}
           />
         </>
       )}
@@ -397,6 +402,7 @@ function TasksPage() {
           onSelectBooking={setSelectedBooking}
           onUpdateStatus={updateAgendaBookingStatus}
           onReschedule={rescheduleAgendaBooking}
+          onDeleteBooking={deleteAgendaBooking}
         />
       )}
 
@@ -410,12 +416,16 @@ function TasksPage() {
           products={products}
           onCreateEvent={() => {
             setEditingEvent(null);
+            setEventModalTab("geral");
             setEventModalOpen(true);
           }}
-          onEditEvent={(ev) => {
+          onEditEvent={(ev, tab = "geral") => {
             setEditingEvent(ev);
+            setEventModalTab(tab);
             setEventModalOpen(true);
           }}
+          onUpdateBookingStatus={updateAgendaBookingStatus}
+          onDeleteBooking={deleteAgendaBooking}
           onOpenFormBuilder={(ev) => {
             setSelectedEventIdTarget(ev.id_evento);
             setActiveTab("formularios");
@@ -472,6 +482,7 @@ function TasksPage() {
           onSaveEvent={saveAgendaEvent}
           onCreateEvent={() => {
             setEditingEvent(null);
+            setEventModalTab("geral");
             setEventModalOpen(true);
           }}
         />
@@ -595,8 +606,10 @@ function TasksPage() {
         onClose={() => {
           setEventModalOpen(false);
           setEditingEvent(null);
+          setEventModalTab("geral");
         }}
         eventoToEdit={editingEvent}
+        initialTab={eventModalTab}
         initialSchedules={
           editingEvent
             ? agendaSchedules.filter((s) => s.id_evento === editingEvent.id_evento)
@@ -607,8 +620,10 @@ function TasksPage() {
             ? agendaFormFields.filter((f) => f.id_evento === editingEvent.id_evento)
             : []
         }
+        blocks={agendaBlocks}
         products={products}
         onSave={saveAgendaEvent}
+        onToggleBlock={toggleAgendaBlock}
       />
 
       <QRCodeModal

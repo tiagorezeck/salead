@@ -1,38 +1,691 @@
 [
   {
+    "id": "test_short_1796179327706",
+    "title": "Mentoria de Liderança",
+    "name": "Mentoria de Liderança",
+    "slug": "mentoria-lideranca",
+    "heroModel": "split_image",
+    "hero": {
+      "model": "split_image",
+      "headline": "Mentoria"
+    },
+    "_skipGasSync": true,
+    "updatedAt": "2026-12-02T02:42:07.794Z",
+    "updated_at": "2026-12-02T02:42:07.794Z",
+    "_previewSavedAt": 1796179327794,
+    "hero_model": "split_image"
+  },
+  {
     "id": "acf4bd61-1508-4d55-8d26-eaf0edf2c95b",
     "title": "Aceleração CRO • Curso Online & Formação Profissional",
     "name": "Aceleração CRO • Curso Online & Formação Profissional",
     "slug": "aceleracao-cro-curso-online-formacao-profissional",
-    "status": "Ativa",
-    "visits": 8,
-    "leads": 6,
-    "conv": 0.75,
+    "status": "published",
+    "visits": 31,
+    "leads": 14,
+    "conv": 100,
     "type": "COMET CRO",
     "sector": "Curso Online & Formação Profissional",
     "created_at": "2026-11-23T02:41:45.151Z",
-    "updated_at": "2026-11-30T03:37:14.875Z",
-    "heroModel": "split_image",
-    "hero_model": "split_image",
+    "updated_at": "2026-12-01T21:27:14.157Z",
+    "updatedAt": "2026-12-01T21:27:14.157Z",
+    "niche": "Infoprodutos & Mentorias",
+    "cityOrRegion": "Nacional / São Paulo",
+    "targetAudience": "Infoprodutores, Mentores e Donos de Agência faturando acima de R$ 30k/mês",
+    "accentColor": "purple",
+    "theme": "dark",
+    "createdAt": "2026-11-23T02:41:45.151Z",
+    "webhookUrl": "",
+    "viewsCount": 14,
+    "leadsCount": 14,
+    "headerNav": {
+      "enabled": true,
+      "logoType": "text",
+      "logoText": "ACELERAÇÃO",
+      "logoImageUrl": "",
+      "logoImageHeightPx": 36,
+      "links": [
+        {
+          "id": "nav_1",
+          "label": "Início",
+          "targetSectionId": "hero"
+        },
+        {
+          "id": "nav_2",
+          "label": "Recursos",
+          "targetSectionId": "bentoGrid"
+        },
+        {
+          "id": "nav_3",
+          "label": "Depoimentos",
+          "targetSectionId": "testimonials"
+        },
+        {
+          "id": "nav_4",
+          "label": "Diagnóstico",
+          "targetSectionId": "quiz"
+        },
+        {
+          "id": "nav_5",
+          "label": "FAQ",
+          "targetSectionId": "faq"
+        }
+      ],
+      "ctaText": "Garantir Vaga",
+      "ctaTargetSectionId": "formSection",
+      "sticky": true,
+      "fixed": true,
+      "height": "medium",
+      "bgOpacity": 90
+    },
+    "visibility": {
+      "hero": true,
+      "socialProof": true,
+      "quiz": true,
+      "bentoGrid": true,
+      "testimonials": true,
+      "formSection": true,
+      "faq": true,
+      "stickyMobileCta": true,
+      "photoGrid": true
+    },
+    "sectionOrder": [
+      "hero",
+      "socialProof",
+      "quiz",
+      "bentoGrid",
+      "testimonials",
+      "formSection",
+      "faq",
+      "photoGrid"
+    ],
     "hero": {
+      "badgeText": "⚡ Oferta Exclusiva",
+      "badgeIcon": "Zap",
+      "headline": "Aceleração CRO • Curso Online & Formação Profissional",
+      "subheadline": "Apresente sua proposta de valor com alta conversão e clareza.",
+      "mediaType": "image",
+      "videoUrl": "",
+      "videoThumbnail": "https://images.unsplash.com/photo-1557804506-669a67965ba0?auto=format&fit=crop&w=1200&q=80",
+      "imageUrl": "https://images.unsplash.com/photo-1557804506-669a67965ba0?auto=format&fit=crop&w=1200&q=80",
+      "ctaText": "QUERO SABER MAIS AGORA",
+      "ctaSubtext": "",
+      "countdownMinutes": 14,
+      "ratingScore": "4.9/5",
+      "ratingText": "+14.850 empresários impactados e R$ 48M+ gerados",
+      "socialProofAvatars": [
+        {
+          "name": "Lucas M.",
+          "avatarUrl": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80"
+        },
+        {
+          "name": "Beatriz R.",
+          "avatarUrl": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80"
+        },
+        {
+          "name": "Carlos E.",
+          "avatarUrl": "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=150&q=80"
+        },
+        {
+          "name": "Mariana S.",
+          "avatarUrl": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=150&q=80"
+        }
+      ],
       "model": "split_image"
     },
-    "updatedAt": "2026-11-30T03:37:14.875Z",
-    "_serverFetchedAt": 1796010057744
+    "socialProof": {
+      "marqueeTitle": "ACELERAÇÃO • RESULTADOS COMPROVADOS",
+      "metrics": [
+        {
+          "id": "m1",
+          "value": "+R$ 48.7M",
+          "label": "Faturamento Gerado",
+          "sublabel": "Pelos nossos mentorados em 12 meses",
+          "iconName": "TrendingUp"
+        },
+        {
+          "id": "m2",
+          "value": "3.8x",
+          "label": "ROAS Médio",
+          "sublabel": "Em campanhas de tráfego direto",
+          "iconName": "Zap"
+        },
+        {
+          "id": "m3",
+          "value": "99.4%",
+          "label": "Taxa de Aprovação",
+          "sublabel": "Base de +2.400 membros ativos",
+          "iconName": "ShieldCheck"
+        },
+        {
+          "id": "m4",
+          "value": "+14.850",
+          "label": "Negócios Acelerados",
+          "sublabel": "Em 14 países diferentes",
+          "iconName": "Users"
+        }
+      ],
+      "marqueeLogos": [
+        "Forbes Brasil",
+        "Exame",
+        "InfoMoney",
+        "Valor Econômico",
+        "G1 Negócios",
+        "TechCrunch",
+        "Hotmart Black",
+        "Kiwify High-Ticket"
+      ]
+    },
+    "quiz": {
+      "badge": "DIAGNÓSTICO PERSONALIZADO",
+      "title": "Descubra se o seu negócio está pronto para o Próximo Nível",
+      "subtitle": "Responda 3 perguntas rápidas (30 segundos) para liberar seu plano de ação personalizado e verificar disponibilidade.",
+      "questions": [
+        {
+          "id": "q1",
+          "question": "Qual é a sua faixa de faturamento mensal atual?",
+          "description": "Isso define em qual esteira de aceleração você será alocado.",
+          "options": [
+            {
+              "id": "opt_1",
+              "label": "Até R$ 10.000 / mês",
+              "iconName": "TrendingUp",
+              "badge": "Fase de Validação"
+            },
+            {
+              "id": "opt_2",
+              "label": "De R$ 10.000 a R$ 50.000 / mês",
+              "iconName": "Rocket",
+              "badge": "Fase de Tração"
+            },
+            {
+              "id": "opt_3",
+              "label": "De R$ 50.000 a R$ 200.000 / mês",
+              "iconName": "Zap",
+              "badge": "Fase de Escala"
+            },
+            {
+              "id": "opt_4",
+              "label": "Acima de R$ 200.000 / mês",
+              "iconName": "Award",
+              "badge": "Fase de Domínio"
+            }
+          ]
+        },
+        {
+          "id": "q2",
+          "question": "Qual é o maior gargalo do seu negócio hoje?",
+          "description": "Onde sua operação mais perde dinheiro e energia.",
+          "options": [
+            {
+              "id": "opt_g1",
+              "label": "Custo por lead alto e tráfego instável",
+              "iconName": "BarChart3"
+            },
+            {
+              "id": "opt_g2",
+              "label": "Poucas conversões na página de vendas",
+              "iconName": "Target"
+            },
+            {
+              "id": "opt_g3",
+              "label": "Dificuldade de vender ofertas acima de R$ 3.000",
+              "iconName": "Sparkles"
+            },
+            {
+              "id": "opt_g4",
+              "label": "Falta de processo de vendas previsível",
+              "iconName": "CheckCircle"
+            }
+          ]
+        },
+        {
+          "id": "q3",
+          "question": "Em quanto tempo você quer implementar esse novo ecossistema?",
+          "description": "Definimos o ritmo da mentoria de acordo com a sua urgência.",
+          "options": [
+            {
+              "id": "opt_t1",
+              "label": "Imediatamente (nos próximos 7 a 14 dias)",
+              "iconName": "Zap",
+              "badge": "Prioridade VIP"
+            },
+            {
+              "id": "opt_t2",
+              "label": "No próximo mês",
+              "iconName": "CheckCircle"
+            },
+            {
+              "id": "opt_t3",
+              "label": "Apenas pesquisando estratégias",
+              "iconName": "Users"
+            }
+          ]
+        }
+      ],
+      "resultTitle": "Diagnóstico Concluído: Seu Perfil é 100% Compatível!",
+      "resultDescription": "Identificamos que você pode multiplicar suas margens de lucro aplicando nossa esteira de conversão imediata."
+    },
+    "bentoGrid": {
+      "badge": "ARQUITETURA DO MÉTODO",
+      "title": "Como funciona a Engenharia de Escala People CRO",
+      "subtitle": "Um método validado em mais de 100 nichos, dividido em 4 pilares inegociáveis de crescimento acelerado.",
+      "items": [
+        {
+          "id": "b1",
+          "size": "large",
+          "title": "Funil de VSL Hipnótica & Vendas Diárias",
+          "description": "Criamos a estrutura narrativa de alta conversão para transformar tráfego frio em compradores de ofertas de ticket médio e alto sem fricção.",
+          "tag": "Pilar 01 • Conversão",
+          "iconName": "Zap",
+          "metric": "+340% Conversão",
+          "imageUrl": "https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=600&q=80"
+        },
+        {
+          "id": "b2",
+          "size": "standard",
+          "title": "Qualificação Automática de Leads",
+          "description": "Filtre curiosos antes que eles falem com seu time comercial através de quizzes inteligentes que geram desejo imediato.",
+          "tag": "Pilar 02 • Eficiência",
+          "iconName": "Target",
+          "metric": "Leads 4x mais qualificados"
+        },
+        {
+          "id": "b3",
+          "size": "standard",
+          "title": "Scripts de Fechamento High-Ticket",
+          "description": "Modelos prontos de condução no WhatsApp e reuniões de 20 minutos com taxa de fechamento superior a 42%.",
+          "tag": "Pilar 03 • Vendas",
+          "iconName": "CheckCircle",
+          "metric": "42% Taxa de Close"
+        },
+        {
+          "id": "b4",
+          "size": "wide",
+          "title": "Tráfego Direto Regionalizado & Escala Preditiva",
+          "description": "Anúncios desenhados sob medida para as dores locais do seu público, com CPA reduzido e máxima entrega dos algoritmos da Meta e Google.",
+          "tag": "Pilar 04 • Aquisição",
+          "iconName": "TrendingUp",
+          "metric": "CPA 58% Menor",
+          "imageUrl": "https://images.unsplash.com/photo-1551836022-d5d88e9218df?auto=format&fit=crop&w=800&q=80"
+        }
+      ]
+    },
+    "testimonials": {
+      "badge": "PROVA SOCIAL INCONTESTÁVEL",
+      "title": "Resultados Reais de Quem Decidiu Escalar com Método",
+      "subtitle": "Confira os depoimentos em vídeo e números reais auditados de nossos mentorados.",
+      "items": [
+        {
+          "id": "t1",
+          "name": "Dr. Rodrigo Alcantara",
+          "role": "Fundador",
+          "companyOrCity": "Instituto Alcantara • São Paulo, SP",
+          "avatarUrl": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
+          "rating": 5,
+          "content": "Saímos de R$ 45 mil por mês para mais de R$ 380 mil em apenas 4 meses de implementação. O funil de qualificação mudou completamente a qualidade dos pacientes que chegam na clínica.",
+          "resultHighlight": "De R$ 45k para R$ 380k/mês",
+          "verified": true,
+          "videoUrl": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+          "videoDuration": "2:14 min"
+        },
+        {
+          "id": "t2",
+          "name": "Camila Vianna",
+          "role": "CEO & Mentora",
+          "companyOrCity": "Vianna Consulting • Rio de Janeiro, RJ",
+          "avatarUrl": "https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=200&q=80",
+          "rating": 5,
+          "content": "O Bento Grid e a esteira de WhatsApp nos permitiram vender mentorias individuais de R$ 12.000 sem precisar fazer webinars desgastantes toda semana. O retorno sobre investimento foi imediato.",
+          "resultHighlight": "+R$ 1.2M faturados em 2025",
+          "verified": true,
+          "videoUrl": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+          "videoDuration": "1:48 min"
+        },
+        {
+          "id": "t3",
+          "name": "Guilherme Sampaio",
+          "role": "Co-Founder",
+          "companyOrCity": "SaaS Scale • Curitiba, PR",
+          "avatarUrl": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80",
+          "rating": 5,
+          "content": "A integração dos quizzes com nosso webhook do n8n automatizou 100% da triagem dos leads. Nosso time comercial hoje só fala com quem já tem cartão na mão pronto para comprar.",
+          "resultHighlight": "Taxa de conversão subiu de 1.8% para 6.4%",
+          "verified": true,
+          "videoUrl": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+          "videoDuration": "3:05 min"
+        }
+      ]
+    },
+    "formSection": {
+      "badge": "ETAPA FINAL: GARANTA SEU ACESSO",
+      "title": "Preencha seus dados para receber o diagnóstico e o acesso imediato",
+      "subtitle": "Nosso time de estrategistas entrará em contato via WhatsApp em menos de 10 minutos com o seu plano de ação.",
+      "ctaButtonText": "QUERO GARANTIR MINHA VAGA AGORA",
+      "guaranteeDays": 15,
+      "guaranteeText": "Garantia Incondicional de 15 Dias: se você aplicar o método e não ver resultados claros, devolvemos 100% do valor pago sem burocracia.",
+      "securityBadges": [
+        "Criptografia SSL 256-bit ponta a ponta",
+        "Atendimento Humano Imediato via WhatsApp",
+        "Acesso Imediato ao Portal VIP",
+        "Certificado Internacional de Conclusão"
+      ],
+      "offerPrice": "R$ 1.997",
+      "originalPrice": "R$ 4.997",
+      "installmentsText": "ou 12x de R$ 199,70 no cartão de crédito",
+      "whatsappHelpNumber": "+55 11 99999-9999"
+    },
+    "faq": [
+      {
+        "id": "f1",
+        "question": "Para quem é indicado este método de aceleração?",
+        "answer": "É desenhado exclusivamente para profissionais, donos de negócios e especialistas que já possuem uma oferta validada e querem escalar suas vendas com previsibilidade e lucro elevado."
+      },
+      {
+        "id": "f2",
+        "question": "Como funciona a integração com meus sistemas (n8n, CRM, Typebot)?",
+        "answer": "O formulário e os dados do quiz são disparados instantaneamente via Webhook HTTP POST para qualquer ferramenta que você utilize, com todas as tags de UTM e respostas organizadas."
+      },
+      {
+        "id": "f3",
+        "question": "E se eu não gostar ou não conseguir aplicar?",
+        "answer": "Você tem 15 dias de garantia total incondicional. Basta um simples e-mail ou mensagem no WhatsApp para receber 100% do seu dinheiro de volta."
+      },
+      {
+        "id": "f4",
+        "question": "Em quanto tempo começo a ver os primeiros resultados?",
+        "answer": "A maioria dos nossos membros implementa a nova estrutura nos primeiros 7 dias e começa a captar leads qualificados logo na primeira semana de veiculação."
+      }
+    ],
+    "heroModel": "split_image",
+    "hero_model": "split_image",
+    "photoGrid": {
+      "badge": "GALERIA VISUAL & PROJETOS",
+      "title": "PORTFOLIO EXPLORATION",
+      "subtitle": "Conheça alguns dos trabalhos, projetos e soluções desenvolvidas com excelência estética e foco em resultados.",
+      "photoCount": 6,
+      "columns": 3,
+      "layoutStyle": "cards",
+      "items": [
+        {
+          "id": "photo-1",
+          "imageUrl": "https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=800&q=80",
+          "title": "Interface de Plataforma Web & Dashboard",
+          "caption": "Desenvolvimento de interface modular para software SaaS, otimizando usabilidade e tempo de execução das tarefas em 45%.",
+          "tag": "UI/UX & Web",
+          "linkText": "Ver Projeto"
+        },
+        {
+          "id": "photo-2",
+          "imageUrl": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80",
+          "title": "Identidade Visual & Direção Criativa",
+          "caption": "Rebranding completo com paleta cromática exclusiva, tipografia sob medida e manual de aplicação para expansão global.",
+          "tag": "Branding",
+          "linkText": "Ver Projeto"
+        },
+        {
+          "id": "photo-3",
+          "imageUrl": "https://images.unsplash.com/photo-1550745165-9bc0b252726f?auto=format&fit=crop&w=800&q=80",
+          "title": "Ensaio Fotográfico & Direção de Arte",
+          "caption": "Produção visual de alto impacto para catálogo de lançamento, com iluminação cinematográfica e pós-produção refinada.",
+          "tag": "Fotografia",
+          "linkText": "Ver Projeto"
+        },
+        {
+          "id": "photo-4",
+          "imageUrl": "https://images.unsplash.com/photo-1522542550221-31fd19575a2d?auto=format&fit=crop&w=800&q=80",
+          "title": "Aplicativo Mobile de Alta Conversão",
+          "caption": "Design de aplicativo nativo com fluxos intuitivos de onboarding, microinterações fluidas e taxa de retenção de 92%.",
+          "tag": "Mobile App",
+          "linkText": "Ver Projeto"
+        },
+        {
+          "id": "photo-5",
+          "imageUrl": "https://images.unsplash.com/photo-1498050108023-c5249f4df085?auto=format&fit=crop&w=800&q=80",
+          "title": "Arquitetura Frontend & Landing Page CRO",
+          "caption": "Página de captura ultrarrápida desenvolvida com padrões de alta conversão, gerando +350 leads qualificados na primeira semana.",
+          "tag": "Engenharia",
+          "linkText": "Ver Projeto"
+        },
+        {
+          "id": "photo-6",
+          "imageUrl": "https://images.unsplash.com/photo-1581291518857-4e27b48ff24e?auto=format&fit=crop&w=800&q=80",
+          "title": "Consultoria de Design System & Escala",
+          "caption": "Padronização de componentes reutilizáveis, documentação completa em Figma e alinhamento de design tokens com o time de engenharia.",
+          "tag": "Design System",
+          "linkText": "Ver Projeto"
+        }
+      ]
+    },
+    "floatingImages": [],
+    "originalId": "acf4bd61-1508-4d55-8d26-eaf0edf2c95b",
+    "template": "Modern",
+    "leads_count": 14,
+    "accentShade": "600",
+    "_serverFetchedAt": 1796161989775,
+    "views_count": 31
+  },
+  {
+    "id": "template-imersao-lideranca",
+    "title": "Imersão Executiva | Liderança de Alto Desempenho",
+    "name": "Imersão Executiva | Liderança de Alto Desempenho",
+    "slug": "imersao-lideranca",
+    "status": "published",
+    "visits": 16,
+    "leads": 0,
+    "conv": 0,
+    "type": "COMET CRO",
+    "sector": "Treinamento & Imersão Presencial",
+    "created_at": "2025-01-01T00:00:00.000Z",
+    "updated_at": "2025-01-01T00:00:00.000Z",
+    "updatedAt": "2025-01-01T00:00:00.000Z",
+    "niche": "Treinamento & Imersão Presencial",
+    "cityOrRegion": "São Paulo / SP",
+    "targetAudience": "CEOs, Diretores e Líderes de Equipes Comerciais",
+    "accentColor": "amber",
+    "theme": "light",
+    "createdAt": "2025-01-01T00:00:00.000Z",
+    "webhookUrl": "",
+    "viewsCount": 16,
+    "leadsCount": 0,
+    "headerNav": {
+      "enabled": true,
+      "logoType": "text",
+      "logoText": "EXEC.LEAD",
+      "logoImageUrl": "",
+      "logoImageHeightPx": 36,
+      "links": [
+        {
+          "id": "nav_1",
+          "label": "Início",
+          "targetSectionId": "hero"
+        },
+        {
+          "id": "nav_2",
+          "label": "Recursos",
+          "targetSectionId": "bentoGrid"
+        },
+        {
+          "id": "nav_3",
+          "label": "Depoimentos",
+          "targetSectionId": "testimonials"
+        },
+        {
+          "id": "nav_4",
+          "label": "Diagnóstico",
+          "targetSectionId": "quiz"
+        },
+        {
+          "id": "nav_5",
+          "label": "FAQ",
+          "targetSectionId": "faq"
+        }
+      ],
+      "ctaText": "Garantir Vaga",
+      "ctaTargetSectionId": "formSection",
+      "sticky": true,
+      "fixed": true,
+      "height": "medium",
+      "bgOpacity": 90
+    },
+    "visibility": {
+      "hero": true,
+      "socialProof": true,
+      "quiz": true,
+      "bentoGrid": true,
+      "testimonials": true,
+      "formSection": true,
+      "faq": true,
+      "stickyMobileCta": true
+    },
+    "sectionOrder": [
+      "hero",
+      "socialProof",
+      "quiz",
+      "bentoGrid",
+      "testimonials",
+      "formSection",
+      "faq"
+    ],
+    "hero": {
+      "badgeText": "🔥 Imersão Presencial Exclusiva • Vagas Limitadas",
+      "badgeIcon": "Zap",
+      "headline": "Lidere com Autoridade Absoluta e Faça Sua Equipe Bater Metas Consistentemente",
+      "subheadline": "Três dias intensivos de treinamento executivo prático com simulações reais de gestão.",
+      "mediaType": "video",
+      "videoUrl": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      "imageUrl": "https://images.unsplash.com/photo-1515187029135-18ee286d815b?auto=format&fit=crop&w=1200&q=80",
+      "ctaText": "QUERO GARANTIR MINHA VAGA NA IMERSÃO",
+      "ratingScore": "4.9",
+      "ratingText": "+1.200 líderes formados",
+      "model": "split_image"
+    },
+    "socialProof": {
+      "marqueeTitle": "O MÉTODO ADOTADO POR EXECUTIVOS DAS MAIORES EMPRESAS",
+      "metrics": [
+        {
+          "id": "m8_1",
+          "value": "+1.200",
+          "label": "Líderes Capacitados",
+          "iconName": "Users"
+        },
+        {
+          "id": "m8_2",
+          "value": "4.9/5",
+          "label": "Nota de Satisfação",
+          "iconName": "Star"
+        },
+        {
+          "id": "m8_3",
+          "value": "280%",
+          "label": "Aumento em Produtividade",
+          "iconName": "TrendingUp"
+        }
+      ],
+      "marqueeLogos": [
+        "Exame",
+        "Forbes",
+        "Endeavor"
+      ]
+    },
+    "quiz": {
+      "badge": "CHECKLIST DE GESTÃO",
+      "title": "Sua equipe opera com autonomia ou depende 100% de você?",
+      "subtitle": "Descubra seu nível de maturidade em liderança.",
+      "questions": [
+        {
+          "id": "q8_1",
+          "question": "Qual o maior desafio com sua equipe?",
+          "options": [
+            {
+              "id": "qo8_1",
+              "label": "Falta de proatividade",
+              "iconName": "Zap"
+            },
+            {
+              "id": "qo8_2",
+              "label": "Rotatividade alta",
+              "iconName": "Users"
+            }
+          ]
+        }
+      ],
+      "resultTitle": "Imersão Recomendada",
+      "resultDescription": "Você está apto para o programa avançado de liderança."
+    },
+    "bentoGrid": {
+      "badge": "PROGRAMAÇÃO",
+      "title": "O Que Você Vai Dominar na Imersão",
+      "subtitle": "Ferramentas práticas aplicáveis no dia seguinte.",
+      "items": [
+        {
+          "id": "b8_1",
+          "size": "large",
+          "title": "Gestão por Indicadores & OKRs",
+          "description": "Alinhe metas claras que motivam e cobram desempenho sem atrito.",
+          "tag": "Módulo 1",
+          "iconName": "Target",
+          "metric": "Clareza total"
+        }
+      ]
+    },
+    "testimonials": {
+      "badge": "DEPOIMENTOS",
+      "title": "O Que Dizem os Participantes",
+      "subtitle": "Transformação real na rotina corporativa.",
+      "items": [
+        {
+          "id": "t8_1",
+          "name": "Marcos Vinicius",
+          "role": "Diretor Comercial",
+          "companyOrCity": "Belo Horizonte / MG",
+          "rating": 5,
+          "content": "O melhor treinamento executivo que participei na carreira. Mudou a minha visão de gestão.",
+          "resultHighlight": "Equipe 3x mais autônoma",
+          "verified": true
+        }
+      ]
+    },
+    "formSection": {
+      "badge": "INSCRIÇÕES ABERTAS",
+      "title": "Garanta Sua Credencial para a Próxima Turma",
+      "subtitle": "Condições especiais para inscrições em grupo.",
+      "ctaButtonText": "QUERO MINHA CREDENCIAL EXECUTIVA",
+      "guaranteeDays": 7,
+      "guaranteeText": "Garantia de 7 dias com reembolso integral caso não possa comparecer.",
+      "securityBadges": [
+        "Vagas Limitadas",
+        "Certificado Incluso",
+        "Networking VIP"
+      ]
+    },
+    "faq": [
+      {
+        "id": "f8_1",
+        "question": "Onde é realizada a imersão?",
+        "answer": "Em hotel 5 estrelas em São Paulo com hospedagem inclusa no pacote VIP."
+      }
+    ],
+    "views_count": 16,
+    "heroModel": "split_image",
+    "hero_model": "split_image"
   },
   {
     "id": "b8995c0f-7f94-4767-b683-93a2116c71f3",
-    "name": "Campanha: venda...",
     "title": "Campanha: venda...",
-    "template": "Modern",
+    "name": "Campanha: venda...",
+    "slug": "campanha-venda-",
     "status": "Ativa",
-    "visits": 48,
+    "visits": 55,
     "leads": 2,
-    "leads_count": 2,
-    "created_at": "2026-07-22T16:14:48.997407+00:00",
-    "updated_at": "2026-09-13T17:45:00.000Z",
     "conv": 4,
     "type": "Voucher",
+    "sector": "Geral",
+    "created_at": "2026-07-22T16:14:48.997407+00:00",
+    "updated_at": "2026-09-13T17:45:00.000Z",
+    "updatedAt": "2026-09-13T17:45:00.000Z",
+    "template": "Modern",
+    "leads_count": 2,
     "stats": [
       {
         "id": "s1",
@@ -105,8 +758,9 @@
     "hero": {
       "model": "split_image"
     },
-    "updatedAt": "2026-09-13T17:45:00.000Z",
-    "hero_model": "split_image"
+    "hero_model": "split_image",
+    "viewsCount": 54,
+    "views_count": 54
   },
   {
     "id": "8fe0281b-fc17-47e6-a25d-cec570000d17",
@@ -114,27 +768,27 @@
     "name": "Aceleração CRO • Curso Online & Formação Profissional",
     "slug": "acelera-o-cro-curso-online-forma-o-profissional",
     "status": "published",
-    "visits": 4,
-    "viewsCount": 4,
-    "views_count": 4,
+    "visits": 12,
     "leads": 0,
-    "leads_count": 0,
     "conv": 0,
     "type": "COMET CRO",
-    "heroModel": "survey_hero_light",
+    "sector": "Curso Online & Formação Profissional",
+    "created_at": "2026-10-24T02:29:49.637Z",
     "updated_at": "2026-10-24T23:46:28.897Z",
+    "updatedAt": "2026-10-24T23:46:28.897Z",
+    "viewsCount": 12,
+    "views_count": 12,
+    "leads_count": 0,
+    "heroModel": "survey_hero_light",
     "originalId": "8fe0281b-fc17-47e6-a25d-cec570000d17",
     "template": "Modern",
     "surveyId": "qualificacao-min-1min",
-    "sector": "Curso Online & Formação Profissional",
-    "created_at": "2026-10-24T02:29:49.637Z",
     "niche": "Infoprodutos & Mentorias",
     "cityOrRegion": "Nacional / São Paulo",
     "targetAudience": "Infoprodutores, Mentores e Donos de Agência faturando acima de R$ 30k/mês",
     "accentColor": "orange",
     "theme": "light",
     "createdAt": "2026-10-24T02:29:49.637Z",
-    "updatedAt": "2026-10-24T23:46:28.897Z",
     "webhookUrl": "",
     "leadsCount": 0,
     "headerNav": {
@@ -555,7 +1209,112 @@
         }
       ]
     },
-    "hero_model": "survey_hero_light"
+    "hero_model": "survey_hero_light",
+    "_embeddedSurvey": {
+      "id": "qualificacao-min-1min",
+      "name": "Qualificação MIN (Momento, Interesse, Necessidade)",
+      "type": "individual",
+      "purpose": "min",
+      "status": "active",
+      "createdAt": "2026-12-01T21:36:41.231Z",
+      "updatedAt": "2026-12-01T21:36:41.231Z",
+      "questions": [
+        {
+          "id": "min-q1",
+          "type": "single",
+          "category": "NECESSIDADE DO PROJETO",
+          "question": "Você perde vendas ou tempo por falta de um processo comercial organizado e estruturado?",
+          "options": [
+            "Não enfrento esse problema",
+            "Às vezes acontecem perdas",
+            "Sim, frequentemente"
+          ],
+          "mapToProfile": "minScore",
+          "required": true
+        },
+        {
+          "id": "min-q2",
+          "type": "single",
+          "category": "NECESSIDADE DO PROJETO",
+          "question": "Se esse gargalo não for solucionado nos próximos 3 meses, qual o impacto no seu faturamento?",
+          "options": [
+            "Pouco impacto no resultado",
+            "Perco dinheiro e oportunidades",
+            "Compromete o crescimento da empresa"
+          ],
+          "mapToProfile": "minScore",
+          "required": true
+        },
+        {
+          "id": "min-q3",
+          "type": "single",
+          "category": "INTERESSE COMERCIAL",
+          "question": "Você gostaria de ver uma demonstração prática de como nossa solução resolve esse cenário?",
+          "options": [
+            "Talvez em outro momento",
+            "Sim, tenho interesse em conhecer",
+            "Sim, com alta prioridade para fechar"
+          ],
+          "mapToProfile": "strategy",
+          "required": true
+        },
+        {
+          "id": "min-q4",
+          "type": "single",
+          "category": "INTERESSE COMERCIAL",
+          "question": "Você já utiliza ou testou alguma ferramenta ou consultoria concorrente?",
+          "options": [
+            "Nunca testamos nada parecido",
+            "Usamos outra solução e queremos trocar",
+            "Estamos comparando alternativas de mercado"
+          ],
+          "mapToProfile": "type",
+          "required": true
+        },
+        {
+          "id": "min-q5",
+          "type": "single",
+          "category": "MOMENTO DE COMPRA",
+          "question": "Qual é o momento ideal para iniciar a implementação da solução na sua empresa?",
+          "options": [
+            "Sem pressa (longo prazo)",
+            "Próximos 30 dias",
+            "Imediato (esta semana)"
+          ],
+          "mapToProfile": "decisionRole",
+          "required": true
+        },
+        {
+          "id": "min-q6",
+          "type": "single",
+          "category": "MOMENTO DE COMPRA & ORÇAMENTO",
+          "question": "A sua empresa possui condições financeiras e orçamento disponível para investir agora?",
+          "options": [
+            "Ainda não temos orçamento",
+            "Depende da proposta comercial",
+            "Sim, prontos para investir"
+          ],
+          "mapToProfile": "minScore",
+          "required": true
+        }
+      ],
+      "settings": {
+        "headline": "Qualificação MIN (Momento, Interesse, Necessidade)",
+        "description": "6 perguntas ultra-objetivas para qualificar o lead em menos de 1 minuto e identificar Momento, Interesse e Necessidade de compra.",
+        "buttonText": "Iniciar Diagnóstico",
+        "thankYouMessage": "Obrigado por responder nosso diagnóstico!",
+        "accentColor": "#FF6B00"
+      },
+      "reward": {
+        "title": "Diagnóstico Completo",
+        "type": "whatsapp",
+        "value": ""
+      },
+      "template": "Modern",
+      "completions": 0,
+      "visits": 0,
+      "created_at": "2026-12-01T21:36:41.231Z"
+    }
   },
   {
     "id": "lp_ai_mentoria_cro",
@@ -563,9 +1322,9 @@
     "name": "Mentoria High-Ticket & CRO",
     "slug": "mentoria-high-ticket-cro",
     "status": "Ativa",
-    "visits": 30,
+    "visits": 40,
     "leads": 30,
-    "conv": 0.5,
+    "conv": 75,
     "type": "COMET CRO",
     "sector": "Mentoria High-Ticket & Infoprodutos",
     "created_at": "2025-01-01T00:00:00.000Z",
@@ -576,8 +1335,8 @@
       "model": "split_image"
     },
     "updatedAt": "2026-11-29T20:20:22.537Z",
-    "viewsCount": 30,
-    "views_count": 30,
+    "viewsCount": 40,
+    "views_count": 40,
     "leads_count": 30
   },
   {
@@ -599,5 +1358,18 @@
     },
     "updatedAt": "2026-11-19T21:36:26.046Z",
     "hero_model": "split_image"
+  },
+  {
+    "id": "qualificacao-min-1min",
+    "title": "Qualificação MIN (Momento, Interesse, Necessidade)",
+    "name": "Qualificação MIN (Momento, Interesse, Necessidade)",
+    "visits": 1,
+    "leads": 1,
+    "conv": 100,
+    "status": "Ativa",
+    "type": "COMET CRO",
+    "created_at": "2026-12-01T21:57:05.294Z",
+    "updated_at": "2026-12-01T21:57:05.294Z",
+    "updatedAt": "2026-12-01T21:57:05.294Z"
   }
 ]

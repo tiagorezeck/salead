@@ -1,4 +1,5 @@
 // src/modules/landing-pages/services/tracking.ts
+import { buildShortLpUrl, resolvePathTracking } from "@/lib/lp-short-links";
 
 export interface Channel {
   id: string;
@@ -47,26 +48,21 @@ export interface BuildTrackingUrlInput {
   campaign?: string;
   content?: string;
   term?: string;
+  linkType?: "traffic" | "action";
   extra?: Record<string, string>;
 }
 
 export function buildTrackingUrl(input: BuildTrackingUrlInput): string {
-  const origin =
-    input.origin ??
-    (typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
-  const url = new URL(`/lp/${input.slug}`, origin);
-  url.searchParams.set("utm_source", input.channel.utm_source);
-  url.searchParams.set("utm_medium", input.channel.utm_medium);
-  if (input.campaign) url.searchParams.set("utm_campaign", input.campaign);
-  if (input.content) url.searchParams.set("utm_content", input.content);
-  if (input.term) url.searchParams.set("utm_term", input.term);
-  url.searchParams.set("src", input.channel.id);
-  if (input.extra) {
-    for (const [k, v] of Object.entries(input.extra)) {
-      if (v) url.searchParams.set(k, v);
-    }
-  }
-  return url.toString();
+  return buildShortLpUrl({
+    origin: input.origin,
+    slugOrId: input.slug,
+    source: input.channel.id || input.channel.utm_source,
+    linkType: input.linkType,
+    campaign: input.campaign,
+    content: input.content,
+    term: input.term,
+    extraParams: input.extra,
+  });
 }
 
 export interface ParsedUtm {
@@ -75,17 +71,51 @@ export interface ParsedUtm {
   channel?: Channel;
 }
 
-export function parseUtm(search: string, channels: Channel[] = DEFAULT_CHANNELS): ParsedUtm {
+export function parseUtm(
+  search: string,
+  channels: Channel[] = DEFAULT_CHANNELS,
+  pathname?: string,
+  lpSlug?: string
+): ParsedUtm {
   const p = new URLSearchParams(search);
   const utm: Partial<Record<UtmKey, string>> = {};
   UTM_KEYS.forEach((k) => {
     const v = p.get(k);
     if (v) utm[k] = v;
   });
+  const cmp = p.get("cmp");
+  if (cmp && !utm.utm_campaign) {
+    utm.utm_campaign = cmp;
+  }
+
   const srcId = p.get("src");
-  const source = srcId || p.get("utm_source") || p.get("ref") || "direct";
-  const channel =
-    channels.find((c) => c.id === source) ??
-    channels.find((c) => c.utm_source === source);
-  return { source, utm, channel };
+  const querySource = srcId || p.get("utm_source") || p.get("ref");
+
+  if (querySource) {
+    const channel =
+      channels.find((c) => c.id === querySource) ??
+      channels.find((c) => c.utm_source === querySource);
+    return { source: querySource, utm, channel };
+  }
+
+  const activePathname =
+    pathname ?? (typeof window !== "undefined" ? window.location.pathname : "");
+  const pathTrack = resolvePathTracking(activePathname, lpSlug);
+  if (pathTrack.channelDef) {
+    utm.src = pathTrack.channelDef.slug;
+    utm.utm_source = pathTrack.channelDef.utmSource;
+    utm.utm_medium = pathTrack.channelDef.utmMedium;
+
+    const channel =
+      channels.find((c) => c.id === pathTrack.channelDef!.slug) ??
+      channels.find((c) => c.utm_source === pathTrack.channelDef!.utmSource);
+    return {
+      source: pathTrack.channelDef.slug,
+      utm,
+      channel,
+    };
+  }
+
+  const channel = channels.find((c) => c.id === "direct");
+  return { source: "direct", utm, channel };
 }

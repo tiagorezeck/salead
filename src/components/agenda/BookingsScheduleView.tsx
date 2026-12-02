@@ -17,6 +17,7 @@ import {
   AlertCircle,
   Users,
   ArrowUpRight,
+  Trash2,
 } from "lucide-react";
 import type {
   AgendaBooking,
@@ -77,6 +78,7 @@ interface EventDetailModalProps {
     novaHoraInicio: string,
     novaHoraFim: string
   ) => Promise<any>;
+  onDeleteBooking?: (idAgendamento: string) => Promise<any>;
 }
 
 export const EventDetailModal: React.FC<EventDetailModalProps> = ({
@@ -86,6 +88,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
   onClose,
   onUpdateStatus,
   onReschedule,
+  onDeleteBooking,
 }) => {
   const navigate = useNavigate();
   const [rescheduleMode, setRescheduleMode] = useState(false);
@@ -94,6 +97,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
   const [newEndTime, setNewEndTime] = useState(booking?.hora_fim || "09:30");
   const [cancelMode, setCancelMode] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [confirmDeleteModal, setConfirmDeleteModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const eventObj = useMemo(
@@ -503,11 +507,58 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
                 onClick={() => {
                   setCancelMode((v) => !v);
                   setRescheduleMode(false);
+                  setConfirmDeleteModal(false);
                 }}
                 className="inline-flex items-center gap-1 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive hover:bg-destructive/15 cursor-pointer"
               >
                 <XCircle className="h-3.5 w-3.5" /> Cancelar
               </button>
+            )}
+
+            {onDeleteBooking && (
+              confirmDeleteModal ? (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs">
+                  <span className="font-semibold text-destructive">Excluir?</span>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={async () => {
+                      setSubmitting(true);
+                      try {
+                        await onDeleteBooking(booking.id_agendamento);
+                        setConfirmDeleteModal(false);
+                        toast.success("Agendamento excluído permanentemente.");
+                        onClose();
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                    className="rounded-lg bg-destructive px-2 py-0.5 text-[11px] font-bold text-destructive-foreground cursor-pointer"
+                  >
+                    Sim
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteModal(false)}
+                    className="rounded-lg border border-border bg-background px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Não
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteModal(true);
+                    setCancelMode(false);
+                    setRescheduleMode(false);
+                  }}
+                  title="Excluir agendamento permanentemente"
+                  className="inline-flex items-center gap-1 rounded-xl border border-border px-2.5 py-2 text-xs font-semibold text-muted-foreground hover:text-destructive hover:border-destructive/40 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )
             )}
           </div>
         </div>
@@ -538,6 +589,7 @@ interface BookingsScheduleViewProps {
     novaHoraInicio: string,
     novaHoraFim: string
   ) => Promise<any>;
+  onDeleteBooking?: (idAgendamento: string) => Promise<any>;
 }
 
 export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
@@ -553,12 +605,14 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
   onSelectBooking,
   onUpdateStatus,
   onReschedule,
+  onDeleteBooking,
 }) => {
   const [subMode, setSubMode] = useState<"bookings" | "waitlist">("bookings");
   const [search, setSearch] = useState("");
   const [eventFilter, setEventFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [ownerFilter, setOwnerFilter] = useState<string>("ALL");
+  const [confirmDeleteRowId, setConfirmDeleteRowId] = useState<string | null>(null);
   // Padrão = "all" para que nenhum agendamento futuro/passado fique oculto silenciosamente
   const [dateScope, setDateScope] = useState<"all" | "global_period">("all");
 
@@ -857,6 +911,39 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
                             >
                               Detalhes
                             </button>
+                            {onDeleteBooking && (
+                              confirmDeleteRowId === bk.id_agendamento ? (
+                                <div className="inline-flex items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[10px]">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await onDeleteBooking(bk.id_agendamento);
+                                      setConfirmDeleteRowId(null);
+                                      toast.success("Agendamento excluído.");
+                                    }}
+                                    className="rounded bg-destructive px-1.5 py-0.5 font-bold text-destructive-foreground cursor-pointer"
+                                  >
+                                    Excluir
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteRowId(null)}
+                                    className="rounded border border-border bg-background px-1.5 py-0.5 font-semibold cursor-pointer"
+                                  >
+                                    Não
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteRowId(bk.id_agendamento)}
+                                  title="Excluir agendamento"
+                                  className="p-1.5 rounded-lg border border-border text-muted-foreground hover:text-destructive hover:border-destructive/40 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -937,6 +1024,7 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
         onClose={() => onSelectBooking(null)}
         onUpdateStatus={onUpdateStatus}
         onReschedule={onReschedule}
+        onDeleteBooking={onDeleteBooking}
       />
     </div>
   );

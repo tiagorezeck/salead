@@ -1,8 +1,21 @@
 export type AgendaEventStatus = "PUBLICADO" | "PAUSADO" | "ENCERRADO" | "RASCUNHO";
 
-export type AgendaUnavailableReason = "AGENDA_FECHADA" | "LOTADO" | "ENCERRADO";
+export type AgendaUnavailableReason =
+  | "AGENDA_FECHADA"
+  | "LOTADO"
+  | "SEM_VAGAS"
+  | "ENCERRADO"
+  | "PERSONALIZADO";
 
 export type AgendaEventType = "PRESENCIAL" | "ONLINE" | "HIBRIDO";
+
+export type AgendaDateMode =
+  | "SEMANAL"
+  | "MENSAL"
+  | "TOTAL"
+  | "DATAS_ESPECIFICAS"
+  | "RECORRENTE"
+  | "PERIODO";
 
 export interface AgendaEvent {
   id_evento: string;
@@ -12,12 +25,19 @@ export interface AgendaEvent {
   local_evento: string;
   tipo_evento?: AgendaEventType;
   duracao_minutos: number;
+  intervalo_minutos?: number;
   capacidade_padrao: number;
   dias_semana: string[]; // ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM']
   dias_antecedencia_max: number;
+  modo_datas?: AgendaDateMode;
+  recorrencia_ativa?: boolean;
+  data_inicio?: string; // YYYY-MM-DD
+  data_fim?: string; // YYYY-MM-DD
+  datas_especificas?: string[]; // ['YYYY-MM-DD']
   imagem_url?: string;
   product_id?: string; // Vínculo com Produto do Salead
   exibir_produto_publico?: boolean;
+  solicitar_local?: boolean;
   label_local?: string;
   local_opcoes?: string[];
   status: AgendaEventStatus;
@@ -41,6 +61,8 @@ export interface AgendaSchedule {
   capacidade: number;
   dias_aplicaveis: string[]; // ['SEG', 'TER', ...]
   ativo: boolean;
+  criado_em?: string;
+  atualizado_em?: string;
 }
 
 export interface AgendaBlock {
@@ -68,6 +90,7 @@ export interface AgendaBooking {
   lead_whatsapp?: string;
   lead_email?: string;
   lead_local?: string;
+  aluno_ganhador?: string;
   responsavel_nome?: string;
   data_agendamento: string; // YYYY-MM-DD
   hora_inicio: string; // HH:mm

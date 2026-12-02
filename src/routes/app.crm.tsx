@@ -18,6 +18,7 @@ import { PullLeadModal } from "@/components/crm/pull-lead-modal";
 import { LeadRoutingModal } from "@/components/crm/lead-routing-modal";
 import { toast } from "sonner";
 import { isWithinInterval, format } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 import { isRoleEnabledOnPipeline } from "@/lib/lead-rules";
 import { ptBR } from "date-fns/locale";
 import { type PipelineStage, type Lead, CLASSIFICATION_CONFIG, SLA_CONFIG } from "@/data/mock";
@@ -233,13 +234,15 @@ function CRMPage() {
         return false;
       }
 
-      // Validação de data segura com type narrowing explícito para a closure
-      if (fromDate instanceof Date && toDate instanceof Date) {
-        const inPeriod = isWithinInterval(new Date(l.createdAt), { 
-          start: fromDate, 
-          end: toDate 
-        });
-        if (!inPeriod) return false;
+      // Validação de data segura (suporta datas BR DD-MM-YYYY e considera data de transferência/movimentação)
+      if (dateFilter.type !== "all" && fromDate instanceof Date && toDate instanceof Date) {
+        const createdDate = parseFlexibleDate(l.createdAt || (l as any).created_at);
+        const movedDate = parseFlexibleDate(l.dataTransferencia || l.dataMovimentacao || (l as any).updatedAt || (l as any).updated_at);
+        if (createdDate || movedDate) {
+          const inCreated = createdDate ? isWithinInterval(createdDate, { start: fromDate, end: toDate }) : false;
+          const inMoved = movedDate ? isWithinInterval(movedDate, { start: fromDate, end: toDate }) : false;
+          if (!inCreated && !inMoved) return false;
+        }
       }
 
       const matchesSearch = [l.name, l.company, l.source, l.email, l.whatsapp, l.metadata?.eventName].some(v => v?.toLowerCase().includes(search.toLowerCase()));

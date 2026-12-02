@@ -1,0 +1,25 @@
+[
+  {
+    "id": "resp_1796162225299_gylgb",
+    "surveyId": "qualificacao-min-1min",
+    "survey_id": "qualificacao-min-1min",
+    "leadId": null,
+    "landingPageId": null,
+    "answers": {
+      "min-q1": "Não enfrento esse problema",
+      "min-q3": "Talvez em outro momento",
+      "min-q5": "Sem pressa (longo prazo)"
+    },
+    "completedAt": "2026-12-01T21:57:05.299Z",
+    "created_at": "2026-12-01T21:57:05.299Z",
+    "durationSeconds": 0,
+    "duration_seconds": 0,
+    "leadName": "Teste E2E Survey",
+    "leadWhatsapp": "(11) 99999-8888",
+    "leadEmail": "teste.e2e@example.com",
+    "leadCompany": "Pessoa Física",
+    "score": 19,
+    "temperature": "Frio",
+    "tracking": {}
+  }
+]

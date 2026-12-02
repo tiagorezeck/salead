@@ -4,6 +4,7 @@ import { THEME_CONFIGS } from "../utils/theme";
 import { applyThematicImagesToPage, detectHeroModelFromPrompt } from "../utils/imageResolver";
 import { generateAdaptiveLandingPage } from "../utils/adaptiveGenerator";
 import { cloudStore } from "@/services/cloudStorageService";
+import { generateShortLpSlug } from "@/lib/lp-short-links";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Sparkles,
@@ -531,12 +532,8 @@ export const AIModalGenerator: React.FC<AIModalGeneratorProps> = ({
           : `lp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
       const rawTitle = generatedData.title || `Landing Page ${niche}`;
-      const normalizedSlug = rawTitle
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "") || `lp-${Date.now().toString(36)}`;
+      const existingSlugs = (cloudStore.getState().landingPages || []).map((p: any) => p?.slug);
+      const normalizedSlug = generateShortLpSlug(rawTitle, { existingSlugs });
 
       const baseNewPage: LandingPage = {
         id: generatedUuid,

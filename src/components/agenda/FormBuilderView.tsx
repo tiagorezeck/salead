@@ -119,14 +119,13 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
 
     const needsOptions = novoTipo === "SELECAO_UNICA" || novoTipo === "SELECAO_MULTIPLA";
     const opcoesArr = needsOptions
-      ? novasOpcoes
-          .split(/\n|,/)
+      ? (novasOpcoes.includes("\n") ? novasOpcoes.split(/\r?\n/) : novasOpcoes.split(","))
           .map((o) => o.trim())
           .filter(Boolean)
       : undefined;
 
     if (needsOptions && (!opcoesArr || opcoesArr.length === 0)) {
-      toast.error("Informe pelo menos uma opção de resposta.");
+      toast.error("Informe pelo menos uma opção de resposta (uma por linha).");
       return;
     }
 
@@ -304,7 +303,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
               {(novoTipo === "SELECAO_UNICA" || novoTipo === "SELECAO_MULTIPLA") && (
                 <div>
                   <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                    Opções de Resposta (Uma por linha ou separadas por vírgula) *
+                    Opções de Resposta (uma por linha) *
                   </label>
                   <textarea
                     rows={4}
@@ -312,7 +311,7 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
                     value={novasOpcoes}
                     onChange={(e) => setNovasOpcoes(e.target.value)}
                     placeholder={"Opção A\nOpção B\nOpção C"}
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-mono text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 resize-y"
                   />
                 </div>
               )}
@@ -510,12 +509,14 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({
 interface FormBuilderEditorProps {
   eventId: string;
   fields: AgendaFormField[];
+  labelLocal?: string;
   onChange: (nextFields: AgendaFormField[]) => void;
 }
 
 export const FormBuilderEditor: React.FC<FormBuilderEditorProps> = ({
   eventId,
   fields,
+  labelLocal,
   onChange,
 }) => {
   const [newLabel, setNewLabel] = useState("");
@@ -535,14 +536,15 @@ export const FormBuilderEditor: React.FC<FormBuilderEditorProps> = ({
 
     const needsOptions = newType === "SELECAO_UNICA" || newType === "SELECAO_MULTIPLA";
     const parsedOptions = needsOptions
-      ? newOptionsText
-          .split(/\n|,/)
+      ? (newOptionsText.includes("\n")
+          ? newOptionsText.split(/\r?\n/)
+          : newOptionsText.split(","))
           .map((o) => o.trim())
           .filter(Boolean)
       : undefined;
 
     if (needsOptions && (!parsedOptions || parsedOptions.length === 0)) {
-      toast.error("Informe pelo menos uma opção separada por vírgula ou quebra de linha.");
+      toast.error("Informe pelo menos uma opção de resposta (uma por linha).");
       return;
     }
 
@@ -670,14 +672,14 @@ export const FormBuilderEditor: React.FC<FormBuilderEditorProps> = ({
         {needsOptions && (
           <div className="space-y-1">
             <label className="text-[10px] font-bold uppercase text-muted-foreground">
-              Opções (separadas por vírgula ou uma por linha) *
+              Opções de Resposta (uma por linha) *
             </label>
             <textarea
-              rows={2}
+              rows={3}
               value={newOptionsText}
               onChange={(e) => setNewOptionsText(e.target.value)}
-              placeholder="Até R$ 30 mil, De R$ 30 mil a R$ 100 mil, Acima de R$ 100 mil"
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20"
+              placeholder={"Opção A\nOpção B\nOpção C"}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary/20 resize-y"
             />
           </div>
         )}
@@ -694,14 +696,41 @@ export const FormBuilderEditor: React.FC<FormBuilderEditorProps> = ({
         </div>
       </div>
 
+      {/* Campos Padrão Fixos */}
+      <div className="rounded-xl border border-border bg-muted/15 p-3.5 space-y-2">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+          Campos Padrão Coletados Automaticamente
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background px-2.5 py-1.5">
+            <span className="font-semibold text-foreground">Nome Completo</span>
+            <span className="text-[10px] font-bold text-rose-500">* Obrigatório</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background px-2.5 py-1.5">
+            <span className="font-semibold text-foreground">WhatsApp / Telefone</span>
+            <span className="text-[10px] font-bold text-rose-500">* Obrigatório</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background px-2.5 py-1.5">
+            <span className="font-semibold text-foreground">E-mail</span>
+            <span className="text-[10px] text-muted-foreground">Opcional</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background px-2.5 py-1.5">
+            <span className="font-semibold text-foreground truncate">
+              {labelLocal?.trim() || "Bairro / Escola / Local"}
+            </span>
+            <span className="text-[10px] font-bold text-rose-500 shrink-0 ml-2">* Obrigatório</span>
+          </div>
+        </div>
+      </div>
+
       <div className="space-y-2">
         <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-          Perguntas Configuradas ({sortedFields.length})
+          Perguntas Exclusivas Configuradas ({sortedFields.length})
         </span>
 
         {sortedFields.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-            Nenhuma pergunta personalizada cadastrada.
+            Nenhuma pergunta adicional cadastrada para este evento. O participante preencherá apenas os campos padrão acima.
           </div>
         ) : (
           <div className="divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">

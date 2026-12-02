@@ -15,6 +15,7 @@ import { fetchPageFromServerPreview } from "@/components/marketing/comet-lp/util
 import { cloudStore } from "@/services/cloudStorageService";
 import { parseUtm } from "@/modules/landing-pages";
 import { getStoredTracking } from "@/components/marketing/lp-tracking-capture";
+import { buildShortLpUrl, getLpPublicSlug } from "@/lib/lp-short-links";
 import {
   ExternalLink,
   Copy,
@@ -370,8 +371,7 @@ export function PreviewPage() {
   const publicUrl = useMemo(() => {
     if (!page) return "";
     const origin = typeof window !== "undefined" ? window.location.origin : "";
-    const slugToUse = page.slug || page.id;
-    return `${origin}/lp/${slugToUse}`;
+    return buildShortLpUrl({ origin, slugOrId: getLpPublicSlug(page) });
   }, [page]);
 
   const previewShareUrl = useMemo(() => {
@@ -398,7 +398,12 @@ export function PreviewPage() {
   };
 
   const handleLeadSubmit = async (leadData: any) => {
-    const { source, utm } = parseUtm(typeof window !== "undefined" ? window.location.search : "");
+    const { source, utm } = parseUtm(
+      typeof window !== "undefined" ? window.location.search : "",
+      undefined,
+      typeof window !== "undefined" ? window.location.pathname : undefined,
+      page?.slug
+    );
     const tracking = getStoredTracking();
 
     const payload = {

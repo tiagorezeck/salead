@@ -18,6 +18,7 @@ import { checkLeadClaimEligibility } from "@/lib/lead-rules";
 import { cn, formatCurrency } from "@/lib/utils";
 import { calculateLeadScore, getScoreColor, getScoreBg } from "@/lib/scoring";
 import { isWithinInterval, differenceInDays } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 import { 
   getLeadAgeInfo, 
   getLeadStatusCode, 
@@ -287,8 +288,8 @@ function LeadsPage() {
       result = result.filter(l => {
         try {
           if (!l.createdAt) return true;
-          const leadDate = new Date(l.createdAt);
-          if (isNaN(leadDate.getTime())) return true;
+          const leadDate = parseFlexibleDate(l.createdAt);
+          if (!leadDate) return true;
           return isWithinInterval(leadDate, { 
             start: dateFilter.from!, 
             end: dateFilter.to! 

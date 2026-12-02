@@ -312,7 +312,15 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                 <div className="flex items-center justify-between gap-2">
                   <span>Programação:</span>
                   <span className="font-mono text-right text-neutral-800 dark:text-neutral-300">
-                    {(eventoAtual.dias_semana || []).join(", ") || "SEG - SEX"}
+                    {eventoAtual.modo_datas === "DATAS_ESPECIFICAS"
+                      ? `Específicas (${(eventoAtual.datas_especificas || []).length}d)`
+                      : eventoAtual.modo_datas === "TOTAL"
+                      ? `Total · ${(eventoAtual.dias_semana || []).join(", ") || "SEG - SEX"}`
+                      : eventoAtual.modo_datas === "MENSAL"
+                      ? `Mensal · ${(eventoAtual.dias_semana || []).join(", ") || "SEG - SEX"}`
+                      : eventoAtual.modo_datas === "SEMANAL"
+                      ? `Semanal · ${(eventoAtual.dias_semana || []).join(", ") || "SEG - SEX"}`
+                      : (eventoAtual.dias_semana || []).join(", ") || "SEG - SEX"}
                   </span>
                 </div>
                 {linkedProduct && (

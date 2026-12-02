@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "{data/**,drive_config.json,api/_server.cjs}"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

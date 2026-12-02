@@ -643,7 +643,7 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
       (ev) => ev && (ev.id_evento === lpAgendaId || ev.slug === lpAgendaSlug)
     );
     const targetSlug = matched?.slug || lpAgendaSlug || "";
-    const urlUtms = extractUrlUtms();
+    const urlUtms = extractUrlUtms(page.slug);
     return buildPublicAgendaPath(targetSlug || undefined, {
       nome: overrideContact?.nome ?? (leadName || surveyLeadData?.name),
       whatsapp: overrideContact?.whatsapp ?? (leadPhone || surveyLeadData?.whatsapp),
@@ -972,7 +972,7 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
       quizSummary[qId] = opt?.label || "";
     });
 
-    const utms = extractUrlUtms();
+    const utms = extractUrlUtms(page.slug);
 
     // Map custom qualification responses
     const qualificationAnswers: Record<string, string> = {};
@@ -8467,6 +8467,7 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                     accentColor: page.accentColor || "#FF6B00",
                   },
                 };
+                const currentUtms = extractUrlUtms(page.slug);
                 return (
                   <DeepFindSurveyViewer
                     survey={surveyToUse}
@@ -8474,6 +8475,8 @@ export const LandingPageRenderer: React.FC<LandingPageRendererProps> = ({
                       ...(surveyLeadData || { name: leadName, email: leadEmail, whatsapp: leadPhone }),
                       landingPageId: page.id,
                       landingPageTitle: page.title || page.name || "",
+                      source: currentUtms.src || currentUtms.utm_source || undefined,
+                      utm: currentUtms,
                     }}
                     autoReturnSeconds={5}
                     onReturnToLp={!isEditorPreview && !page.formSection?.gift?.enabled && !getPostSubmitBookingUrl() ? resetToLpView : undefined}

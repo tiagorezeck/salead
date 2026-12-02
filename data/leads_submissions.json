@@ -1,5 +1,122 @@
 [
   {
+    "id": "lead_1796162225291_c7zxc",
+    "pageId": "qualificacao-min-1min",
+    "pageTitle": "Qualificação MIN (Momento, Interesse, Necessidade)",
+    "landingPage": "Qualificação MIN (Momento, Interesse, Necessidade)",
+    "landingPageId": "qualificacao-min-1min",
+    "name": "Teste E2E Survey",
+    "whatsapp": "(11) 99999-8888",
+    "email": "teste.e2e@example.com",
+    "company": "Pessoa Física",
+    "quizAnswers": {
+      "min-q1": "Não enfrento esse problema",
+      "min-q3": "Talvez em outro momento",
+      "min-q5": "Sem pressa (longo prazo)"
+    },
+    "utms": {},
+    "source": "Pesquisa: Qualificação MIN (Momento, Interesse, Necessidade)",
+    "stage": "Lead/Oportunidade Recebida",
+    "classification": "Lead",
+    "temperature": "Quente",
+    "minScore": "Nenhum",
+    "minQualification": {
+      "m": 0,
+      "i": 0,
+      "n": 0,
+      "total": 0,
+      "classification": "FRIO"
+    },
+    "type": "Inbound",
+    "tags": [
+      "inbound",
+      "landing-page"
+    ],
+    "score": 85,
+    "submittedAt": "01-12-2026-18:57",
+    "createdAt": "01-12-2026-18:57",
+    "webhookStatus": "pending",
+    "isTest": false,
+    "metadata": {
+      "pageId": "qualificacao-min-1min",
+      "pageTitle": "Qualificação MIN (Momento, Interesse, Necessidade)",
+      "name": "Teste E2E Survey",
+      "whatsapp": "(11) 99999-8888",
+      "email": "teste.e2e@example.com",
+      "company": "Pessoa Física",
+      "score": 19,
+      "minScore": "Nenhum",
+      "minQualification": {
+        "m": 0,
+        "i": 0,
+        "n": 0,
+        "total": 0,
+        "classification": "FRIO"
+      },
+      "temperature": "Frio",
+      "quizAnswers": {
+        "min-q1": "Não enfrento esse problema",
+        "min-q3": "Talvez em outro momento",
+        "min-q5": "Sem pressa (longo prazo)"
+      },
+      "source": "Pesquisa: Qualificação MIN (Momento, Interesse, Necessidade)",
+      "utms": {},
+      "submittedAt": "2026-12-01T21:57:05.294Z",
+      "isTest": false,
+      "surveyId": "qualificacao-min-1min",
+      "surveyName": "Qualificação MIN (Momento, Interesse, Necessidade)",
+      "surveyScore": 19,
+      "surveyTemperature": "Frio",
+      "surveyAnswers": {
+        "min-q1": "Não enfrento esse problema",
+        "min-q3": "Talvez em outro momento",
+        "min-q5": "Sem pressa (longo prazo)"
+      },
+      "surveyAnsweredAt": "2026-12-01T21:57:05.299Z"
+    },
+    "surveyAnswers": {
+      "min-q1": "Não enfrento esse problema",
+      "min-q3": "Talvez em outro momento",
+      "min-q5": "Sem pressa (longo prazo)"
+    },
+    "value": 0,
+    "owner": "Tiago Rezeck",
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "pipeline_id": "sdr",
+    "status": "Ativo",
+    "previousPipelineId": "sdr",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:59:04.642Z",
+    "dataTransferencia": "2026-12-01T21:59:04.642Z",
+    "activities": [
+      {
+        "id": "act_1796162344642_j62u",
+        "type": "pipeline_transfer",
+        "description": "Lead puxado da base para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck. Obs: Lead puxado da base de leads por Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:59:04.642Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "fromPipeline": "sdr",
+          "toPipeline": "sdr",
+          "fromStage": "Leads",
+          "toStage": "Lead/Oportunidade Recebida",
+          "fromOwner": "Sem responsável",
+          "toOwner": "Tiago Rezeck",
+          "action": "CLAIM_LEAD",
+          "note": "Lead puxado da base de leads por Tiago Rezeck."
+        }
+      },
+      {
+        "id": "act_1796162225265",
+        "type": "survey_completion",
+        "description": "Pesquisa \"Qualificação MIN (Momento, Interesse, Necessidade)\" concluída - Score 19/100, Classificação MIN: Nenhum (Frio)",
+        "timestamp": "2026-12-01T21:57:05.265Z"
+      }
+    ]
+  },
+  {
     "id": "lead_1794932540884_oqlva",
     "pageId": "lp_audit_test_model12",
     "pageTitle": "Audit Portfolio Neon LP",
@@ -3254,7 +3371,27 @@
     ],
     "createdAt": "20-11-2026-18:01",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_0cdx",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ]
   },
   {
     "id": "lead_lp_1795208629151_tqgh",
@@ -3274,7 +3411,27 @@
     ],
     "createdAt": "20-11-2026-18:03",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_q4oh",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ]
   },
   {
     "id": "lead_lp_1795393424794_7t62",
@@ -3294,7 +3451,27 @@
     ],
     "createdAt": "22-11-2026-21:23",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_4orf",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ]
   },
   {
     "id": "lead_lp_1795401998398_nqtn",
@@ -3314,7 +3491,27 @@
     ],
     "createdAt": "22-11-2026-23:46",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_5k3l",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ]
   },
   {
     "id": "lead_lp_1795402014375_6dnt",
@@ -3334,7 +3531,7 @@
     ],
     "createdAt": "22-11-2026-23:46",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z"
   },
   {
     "id": "lead_lp_1795578896815_cbex",
@@ -3354,7 +3551,7 @@
     ],
     "createdAt": "25-11-2026-00:54",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z"
   },
   {
     "id": "lead_lp_1795627457829_jfmh",
@@ -3374,7 +3571,7 @@
     ],
     "createdAt": "25-11-2026-14:24",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z"
   },
   {
     "id": "lead_1795983674810_y0g3q",
@@ -3517,7 +3714,27 @@
     ],
     "createdAt": "29-11-2026-13:10",
     "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_ejba",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ]
   },
   {
     "id": "lead_lp_1795983678386_1smr",
@@ -3537,6 +3754,451 @@
     ],
     "createdAt": "29-11-2026-17:21",
     "lastInteraction": "Capturado via LP: Mentoria High-Ticket & CRO",
-    "updatedAt": "2026-11-30T03:43:19.808Z"
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_r1o0",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ]
+  },
+  {
+    "id": "lead_1796160543428_ackq6",
+    "name": "Tiago Rezeck Mariano",
+    "email": "spaceaparte@gmail.com",
+    "whatsapp": "(24) 99977-0819",
+    "company": "Pessoa Física",
+    "source": "LP: Aceleração CRO • Curso Online & Formação Profissional [Pesquisa]",
+    "landing_page": "Aceleração CRO • Curso Online & Formação Profissional",
+    "product_id": null,
+    "value": 3500,
+    "pipeline_id": "sdr",
+    "stage": "Lead/Oportunidade Recebida",
+    "classification": "Lead",
+    "temperature": "Morno",
+    "type": "Inbound",
+    "tags": [
+      "pesquisa",
+      "inbound",
+      "comet-lp",
+      "temp-morno",
+      "min-nenhum"
+    ],
+    "lpVisits": 1,
+    "isCustomer": false,
+    "isRecurring": false,
+    "isTest": false,
+    "metadata": {
+      "surveyId": "survey_acf4bd61-1508-4d55-8d26-eaf0edf2c95b",
+      "surveyName": "Aceleração CRO • Curso Online & Formação Profissional",
+      "surveyScore": 65,
+      "surveyTemperature": "Morno",
+      "minQualification": {
+        "m": 0,
+        "i": 0,
+        "n": 0,
+        "total": 0,
+        "classification": "MORNO"
+      },
+      "minScore": "Nenhum",
+      "answers": {
+        "q1": "Acima de R$ 200.000 / mês",
+        "q2": "Dificuldade de vender ofertas acima de R$ 3.000",
+        "q3": "Apenas pesquisando estratégias"
+      },
+      "landingPageId": "acf4bd61-1508-4d55-8d26-eaf0edf2c95b",
+      "landingPageTitle": "Aceleração CRO • Curso Online & Formação Profissional",
+      "utm": {},
+      "capturedAt": "2026-12-01T21:29:05.818Z"
+    },
+    "pipelineId": "sdr",
+    "owner": "Tiago Rezeck",
+    "landingPage": "Aceleração CRO • Curso Online & Formação Profissional",
+    "createdAt": "2026-12-01T21:29:03.429Z",
+    "activities": [
+      {
+        "id": "act_1796160709139_kugu",
+        "type": "pipeline_transfer",
+        "description": "Lead puxado da base para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck. Obs: Lead puxado da base de leads por Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:31:49.139Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "fromPipeline": "sdr",
+          "toPipeline": "sdr",
+          "fromStage": "Lead/Oportunidade Recebida",
+          "toStage": "Lead/Oportunidade Recebida",
+          "fromOwner": "Tiago Rezeck",
+          "toOwner": "Tiago Rezeck",
+          "action": "CLAIM_LEAD",
+          "note": "Lead puxado da base de leads por Tiago Rezeck."
+        }
+      },
+      {
+        "id": "act_1796160612870_hugi",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      },
+      {
+        "id": "act_1796160545818",
+        "type": "survey_completion",
+        "description": "Pesquisa \"Aceleração CRO • Curso Online & Formação Profissional\" concluída - Score 65/100, Classificação MIN: Nenhum (Morno)",
+        "timestamp": "2026-12-01T21:29:05.818Z"
+      }
+    ],
+    "score": 65,
+    "minScore": "Nenhum",
+    "minQualification": {
+      "m": 0,
+      "i": 0,
+      "n": 0,
+      "total": 0,
+      "classification": "MORNO"
+    },
+    "notes": "[01/12/2026] Pesquisa: Aceleração CRO • Curso Online & Formação Profissional (Score: 65/100, Temp: Morno, MIN: Nenhum)",
+    "landingPageId": "acf4bd61-1508-4d55-8d26-eaf0edf2c95b",
+    "quizAnswers": {
+      "q1": "Acima de R$ 200.000 / mês",
+      "q2": "Dificuldade de vender ofertas acima de R$ 3.000",
+      "q3": "Apenas pesquisando estratégias"
+    },
+    "surveyAnswers": {
+      "q1": "Acima de R$ 200.000 / mês",
+      "q2": "Dificuldade de vender ofertas acima de R$ 3.000",
+      "q3": "Apenas pesquisando estratégias"
+    },
+    "lastInteraction": "Respondeu Pesquisa: Aceleração CRO • Curso Online & Formação Profissional (Score: 65/100, MIN: Nenhum)",
+    "previousPipelineId": "sdr",
+    "previousStage": "Lead/Oportunidade Recebida",
+    "previousOwner": "Tiago Rezeck",
+    "dataMovimentacao": "2026-12-01T21:31:49.139Z",
+    "dataTransferencia": "2026-12-01T21:31:49.139Z",
+    "pageTitle": "Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-12-01T21:35:38.839Z"
+  },
+  {
+    "id": "lead_lp_1796011042872_awc7",
+    "name": "Maria Mariano",
+    "company": "Maria Mariano (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "email": "mcmarianobm@gmail.com",
+    "whatsapp": "(55) 55555-5555",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "instagram",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "30-11-2026-00:57",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_xft3",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ],
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_lp_1796011982678_i6in",
+    "name": "Maria Mariano",
+    "company": "Maria Mariano (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "email": "mcmarianobm@gmail.com",
+    "whatsapp": "(55) 55555-5555",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "instagram",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "30-11-2026-01:13",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_lp_1796069688069_njyz",
+    "name": "PRISCILA DERKS",
+    "company": "PRISCILA DERKS (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "email": "contatopriderks@gmail.com",
+    "whatsapp": "(11) 94127-4945",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "direto",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "30-11-2026-17:14",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "pipelineId": "sdr",
+    "previousPipelineId": "prospection",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:30:12.867Z",
+    "dataTransferencia": "2026-12-01T21:30:12.867Z",
+    "activities": [
+      {
+        "id": "act_1796160612870_8r6o",
+        "type": "pipeline_transfer",
+        "description": "Distribuído (Regra fixa: SDR) para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:30:12.867Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "targetRole": "SDR",
+          "distributionType": "role_round_robin",
+          "assignedOwner": "Tiago Rezeck"
+        }
+      }
+    ],
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_lp_1796069946042_6qcq",
+    "name": "PRISCILA DERKS",
+    "company": "PRISCILA DERKS (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "email": "contatopriderks@gmail.com",
+    "whatsapp": "(11) 94127-4945",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "direto",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "30-11-2026-17:19",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_lp_1796069970224_d6cx",
+    "name": "PRISCILA DERKS",
+    "company": "Pessoa Física",
+    "email": "contatopriderks@gmail.com",
+    "whatsapp": "(11) 94127-4945",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "LP: Aceleração CRO • Curso Online & Formação Profissional [Pesquisa]",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "30-11-2026-17:19",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_lp_1796160556359_6j2p",
+    "name": "Tiago Rezeck Mariano",
+    "company": "Tiago Rezeck Mariano (LP: Aceleração CRO • Curso Online & Formação Profissional)",
+    "email": "spaceaparte@gmail.com",
+    "whatsapp": "(24) 99977-0819",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "instagram",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "01-12-2026-18:29",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_lp_1796160573945_fsdp",
+    "name": "Tiago Rezeck Mariano",
+    "company": "Pessoa Física",
+    "email": "spaceaparte@gmail.com",
+    "whatsapp": "(24) 99977-0819",
+    "value": 0,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Quente",
+    "source": "LP: Aceleração CRO • Curso Online & Formação Profissional [Pesquisa]",
+    "score": 85,
+    "tags": [
+      "LP",
+      "Aceleração CRO • Curso Online & Formação Profissional"
+    ],
+    "createdAt": "01-12-2026-18:29",
+    "lastInteraction": "Capturado via LP: Aceleração CRO • Curso Online & Formação Profissional",
+    "updatedAt": "2026-12-02T02:42:21.852Z"
+  },
+  {
+    "id": "lead_srv_1796162227155_y1pp",
+    "name": "Teste E2E Survey",
+    "company": "Pessoa Física",
+    "email": "teste.e2e@example.com",
+    "whatsapp": "(11) 99999-8888",
+    "value": 3500,
+    "stage": "Leads",
+    "owner": "",
+    "temperature": "Frio",
+    "source": "Pesquisa: Qualificação MIN (Momento, Interesse, Necessidade)",
+    "score": 19,
+    "tags": [
+      "Pesquisa",
+      "Qualificação MIN (Momento",
+      "Interesse",
+      "Necessidade)"
+    ],
+    "createdAt": "01-12-2026-18:57",
+    "lastInteraction": "Respondeu Pesquisa: Qualificação MIN (Momento, Interesse, Necessidade) (Score: 19)",
+    "updatedAt": "2026-12-01T21:57:16.427Z"
+  },
+  {
+    "id": "lead_1796162225265_802wt",
+    "name": "Teste E2E Survey",
+    "company": "Pessoa Física",
+    "whatsapp": "(11) 99999-8888",
+    "email": "teste.e2e@example.com",
+    "source": "Pesquisa: Qualificação MIN (Momento, Interesse, Necessidade)",
+    "landing_page": "Landing Page",
+    "landingPage": "Landing Page",
+    "landingPageId": "",
+    "stage": "Lead/Oportunidade Recebida",
+    "classification": "Lead",
+    "temperature": "Frio",
+    "minScore": "Nenhum",
+    "minQualification": {
+      "m": 0,
+      "i": 0,
+      "n": 0,
+      "total": 0,
+      "classification": "FRIO"
+    },
+    "score": 19,
+    "value": 3500,
+    "type": "Inbound",
+    "tags": [
+      "pesquisa",
+      "inbound",
+      "comet-lp",
+      "temp-frio",
+      "min-nenhum"
+    ],
+    "quizAnswers": {
+      "min-q1": "Não enfrento esse problema",
+      "min-q3": "Talvez em outro momento",
+      "min-q5": "Sem pressa (longo prazo)"
+    },
+    "surveyAnswers": {
+      "min-q1": "Não enfrento esse problema",
+      "min-q3": "Talvez em outro momento",
+      "min-q5": "Sem pressa (longo prazo)"
+    },
+    "createdAt": "2026-12-01T21:57:05.265Z",
+    "lastInteraction": "Respondeu Pesquisa: Qualificação MIN (Momento, Interesse, Necessidade) (Score: 19/100, MIN: Nenhum)",
+    "activities": [
+      {
+        "id": "act_1796162344642_j62u",
+        "type": "pipeline_transfer",
+        "description": "Lead puxado da base para [SDR — QUALIFICAÇÃO & AGENDAMENTO] (Lead/Oportunidade Recebida). Responsável: Tiago Rezeck. Obs: Lead puxado da base de leads por Tiago Rezeck.",
+        "timestamp": "2026-12-01T21:59:04.642Z",
+        "user": "Tiago Rezeck",
+        "metadata": {
+          "fromPipeline": "sdr",
+          "toPipeline": "sdr",
+          "fromStage": "Leads",
+          "toStage": "Lead/Oportunidade Recebida",
+          "fromOwner": "Sem responsável",
+          "toOwner": "Tiago Rezeck",
+          "action": "CLAIM_LEAD",
+          "note": "Lead puxado da base de leads por Tiago Rezeck."
+        }
+      },
+      {
+        "id": "act_1796162225265",
+        "type": "survey_completion",
+        "description": "Pesquisa \"Qualificação MIN (Momento, Interesse, Necessidade)\" concluída - Score 19/100, Classificação MIN: Nenhum (Frio)",
+        "timestamp": "2026-12-01T21:57:05.265Z"
+      }
+    ],
+    "metadata": {
+      "surveyId": "qualificacao-min-1min",
+      "surveyName": "Qualificação MIN (Momento, Interesse, Necessidade)",
+      "surveyScore": 19,
+      "surveyTemperature": "Frio",
+      "minQualification": {
+        "m": 0,
+        "i": 0,
+        "n": 0,
+        "total": 0,
+        "classification": "FRIO"
+      },
+      "minScore": "Nenhum",
+      "answers": {
+        "min-q1": "Não enfrento esse problema",
+        "min-q3": "Talvez em outro momento",
+        "min-q5": "Sem pressa (longo prazo)"
+      },
+      "landingPageId": "",
+      "landingPageTitle": "",
+      "utm": {},
+      "capturedAt": "2026-12-01T21:57:05.265Z"
+    },
+    "pipelineId": "sdr",
+    "owner": "Tiago Rezeck",
+    "pageTitle": "Landing Page",
+    "updatedAt": "2026-12-02T02:42:21.852Z",
+    "pipeline_id": "sdr",
+    "status": "Ativo",
+    "previousPipelineId": "sdr",
+    "previousStage": "Leads",
+    "previousOwner": "Sem responsável",
+    "dataMovimentacao": "2026-12-01T21:59:04.642Z",
+    "dataTransferencia": "2026-12-01T21:59:04.642Z"
   }
 ]

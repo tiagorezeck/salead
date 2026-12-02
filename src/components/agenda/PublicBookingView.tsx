@@ -49,12 +49,14 @@ import {
   buildPublicAgendaPath,
   buildWhatsAppLink,
   findBookingByProtocol,
+  findDuplicateBookingForEvent,
   formatDateBR,
   getEventAvailabilitySummary,
   getEventSlotsForDate,
   getEventUpcomingDates,
   isValidBRPhone,
   isValidEmail,
+  sanitizeEmailInput,
 } from "@/lib/agenda-engine";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -269,7 +271,6 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [localEscolha, setLocalEscolha] = useState(
     qs.local || qs.empresa || qs.company || savedProfile.local || ""
   );
-  const [localOutro, setLocalOutro] = useState("");
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
   const [lgpdAceito, setLgpdAceito] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -484,10 +485,14 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     } catch {}
   }, [targetEvent, initialThankYou]);
 
-  // Default local option when event has fixed options and no previous selection
+  // If event uses fixed local options, ensure cached selection is valid or force explicit choice
   useEffect(() => {
-    if (targetEvent?.local_opcoes?.length && !localEscolha) {
-      setLocalEscolha(targetEvent.local_opcoes[0]);
+    if (
+      targetEvent?.local_opcoes?.length &&
+      localEscolha &&
+      !targetEvent.local_opcoes.includes(localEscolha)
+    ) {
+      setLocalEscolha("");
     }
   }, [targetEvent, localEscolha]);
 
@@ -590,9 +595,54 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [bookingResult, redirectSeconds, autoRedirectPaused]);
 
+  const duplicateBookingFound = useMemo(() => {
+    if (!targetEvent) return null;
+    const phoneDigits = whatsapp.replace(/\D/g, "");
+    const emailClean = email.trim();
+    if (phoneDigits.length < 10 && !isValidEmail(emailClean)) return null;
+    return findDuplicateBookingForEvent(
+      db,
+      targetEvent.id_evento,
+      phoneDigits.length >= 10 ? whatsapp : "",
+      isValidEmail(emailClean) ? emailClean : ""
+    );
+  }, [db, targetEvent, whatsapp, email]);
+
+  const isBookingSavedInBrowser = (protocolo: string) =>
+    deviceBookings.some((b) => b.protocolo.toUpperCase() === protocolo.toUpperCase());
+
+  const handleOpenExistingBookingSelfService = (
+    dup: NonNullable<typeof duplicateBookingFound>
+  ) => {
+    const savedItem = hydratedDeviceBookings.find(
+      (b) => b.protocolo.toUpperCase() === dup.agendamento.protocolo.toUpperCase()
+    );
+    if (savedItem) {
+      openProtocolDirect(savedItem);
+    }
+  };
+
   const handleConfirmBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetEvent || !selectedDate || !selectedSlot) return;
+
+    const dupCheck = findDuplicateBookingForEvent(db, targetEvent.id_evento, whatsapp, email);
+    if (dupCheck) {
+      const contatoDesc =
+        dupCheck.matchedBy === "ambos"
+          ? "WhatsApp e e-mail"
+          : dupCheck.matchedBy === "whatsapp"
+          ? "WhatsApp"
+          : "e-mail";
+      toast.error(
+        `Você já possui um agendamento ativo para este evento (${formatDateBR(
+          dupCheck.agendamento.data_agendamento
+        )} às ${dupCheck.agendamento.hora_inicio} · Protocolo ${
+          dupCheck.agendamento.protocolo
+        }) com o mesmo ${contatoDesc}.`
+      );
+      return;
+    }
 
     if (!nome.trim()) {
       toast.error("Informe seu nome completo.");
@@ -603,15 +653,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       return;
     }
     if (email.trim() && !isValidEmail(email)) {
-      toast.error("Informe um e-mail válido.");
+      toast.error("Informe um e-mail válido contendo @ (ex: seuemail@exemplo.com).");
       return;
     }
 
-    const hasLocalOpts = Boolean(targetEvent.local_opcoes && targetEvent.local_opcoes.length > 0);
-    const localFinal =
-      hasLocalOpts && localEscolha === "__OUTRO__"
-        ? localOutro.trim()
-        : localEscolha.trim();
+    const localFinal = localEscolha.trim();
     const localFieldLabel = targetEvent.label_local?.trim() || "Bairro / Escola / Local";
 
     if (!localFinal) {
@@ -970,18 +1016,50 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         type={
           field.tipo === "EMAIL"
             ? "email"
+            : field.tipo === "TELEFONE"
+            ? "tel"
             : field.tipo === "NUMERO"
             ? "number"
             : field.tipo === "DATA"
             ? "date"
             : "text"
         }
+        inputMode={
+          field.tipo === "TELEFONE"
+            ? "tel"
+            : field.tipo === "EMAIL"
+            ? "email"
+            : field.tipo === "NUMERO"
+            ? "numeric"
+            : undefined
+        }
+        maxLength={field.tipo === "TELEFONE" ? 15 : undefined}
+        pattern={
+          field.tipo === "TELEFONE"
+            ? "\\(\\d{2}\\)\\s?\\d{4,5}-\\d{4}"
+            : field.tipo === "EMAIL"
+            ? "[^@\\s]+@[^@\\s]+\\.[^@\\s]+"
+            : undefined
+        }
         required={field.obrigatorio}
         value={val}
         onChange={(e) =>
-          setVal(field.tipo === "TELEFONE" ? applyWhatsAppMask(e.target.value) : e.target.value)
+          setVal(
+            field.tipo === "TELEFONE"
+              ? applyWhatsAppMask(e.target.value)
+              : field.tipo === "EMAIL"
+              ? sanitizeEmailInput(e.target.value)
+              : e.target.value
+          )
         }
-        placeholder={field.placeholder || ""}
+        placeholder={
+          field.placeholder ||
+          (field.tipo === "TELEFONE"
+            ? "(11) 99999-9999"
+            : field.tipo === "EMAIL"
+            ? "seuemail@exemplo.com"
+            : "")
+        }
         className={inputClass}
       />
     );
@@ -1699,7 +1777,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                     ? "Inscrições Abertas"
                     : summary.motivo === "ENCERRADO"
                     ? "Encerrado"
-                    : summary.motivo === "LOTADO"
+                    : summary.motivo === "LOTADO" || summary.motivo === "SEM_VAGAS"
                     ? "Vagas Esgotadas"
                     : "Agenda Fechada";
 
@@ -1810,7 +1888,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             <span>
                               {summary.motivo === "ENCERRADO"
                                 ? "Encerrado · Ver Aviso / Lista de Espera"
-                                : summary.motivo === "LOTADO"
+                                : summary.motivo === "LOTADO" || summary.motivo === "SEM_VAGAS"
                                 ? "Vagas Esgotadas · Avise-me"
                                 : "Agenda Fechada · Lista de Espera"}
                             </span>
@@ -1844,7 +1922,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             const wStatusTitle =
               wSummary.motivo === "ENCERRADO"
                 ? "Evento Encerrado"
-                : wSummary.motivo === "LOTADO"
+                : wSummary.motivo === "LOTADO" || wSummary.motivo === "SEM_VAGAS"
                 ? "Vagas Esgotadas"
                 : "Agenda Fechada";
             return (
@@ -1925,7 +2003,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </label>
                           <input
                             type="tel"
+                            inputMode="tel"
                             required
+                            maxLength={15}
+                            pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
                             value={wlWhatsapp}
                             onChange={(e) => setWlWhatsapp(applyWhatsAppMask(e.target.value))}
                             placeholder="(11) 99999-9999"
@@ -1938,8 +2019,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </label>
                           <input
                             type="email"
+                            inputMode="email"
+                            pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                             value={wlEmail}
-                            onChange={(e) => setWlEmail(e.target.value)}
+                            onChange={(e) => setWlEmail(sanitizeEmailInput(e.target.value))}
                             placeholder="seuemail@exemplo.com"
                             className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
                           />
@@ -2079,7 +2162,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 </div>
 
                 {targetEvent.descricao && (
-                  <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                  <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed whitespace-pre-line">
                     {targetEvent.descricao}
                   </p>
                 )}
@@ -2190,7 +2273,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                         <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">
                           {eventSummary.motivo === "ENCERRADO"
                             ? "Evento Encerrado"
-                            : eventSummary.motivo === "LOTADO"
+                            : eventSummary.motivo === "LOTADO" || eventSummary.motivo === "SEM_VAGAS"
                             ? "Vagas Preenchidas"
                             : "Agenda Fechada"}
                         </p>
@@ -2246,7 +2329,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </label>
                             <input
                               type="tel"
+                              inputMode="tel"
                               required
+                              maxLength={15}
+                              pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
                               value={wlWhatsapp}
                               onChange={(e) => setWlWhatsapp(applyWhatsAppMask(e.target.value))}
                               placeholder="(11) 99999-9999"
@@ -2259,8 +2345,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </label>
                             <input
                               type="email"
+                              inputMode="email"
+                              pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                               value={wlEmail}
-                              onChange={(e) => setWlEmail(e.target.value)}
+                              onChange={(e) => setWlEmail(sanitizeEmailInput(e.target.value))}
                               placeholder="seuemail@exemplo.com"
                               className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
                             />
@@ -2364,47 +2452,108 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </p>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                          {upcomingDates
-                            .filter((d) => d.vagasDia > 0)
-                            .map((d) => {
-                              const isSelected = selectedDate === d.dataIso;
-                              return (
-                                <button
-                                  key={d.dataIso}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedDate(d.dataIso);
-                                    setSelectedSlot(null);
-                                    setStep(2);
-                                  }}
-                                  className={cn(
-                                    "p-3.5 rounded-xl border text-center transition-all flex flex-col items-center justify-center min-h-[84px] cursor-pointer",
-                                    isSelected
-                                      ? "bg-orange-600 border-orange-600 text-white shadow-sm"
-                                      : "bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:border-orange-500 hover:bg-orange-50/60 dark:hover:bg-neutral-900"
+                        {duplicateBookingFound && (
+                          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-start gap-2">
+                              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-bold">Você já está agendado neste evento</p>
+                                <p className="text-[11px] opacity-90">
+                                  {isBookingSavedInBrowser(duplicateBookingFound.agendamento.protocolo) ? (
+                                    <>
+                                      Agendamento encontrado para{" "}
+                                      {formatDateBR(
+                                        duplicateBookingFound.agendamento.data_agendamento
+                                      )}{" "}
+                                      às {duplicateBookingFound.agendamento.hora_inicio} (Protocolo{" "}
+                                      <strong className="font-mono">
+                                        {duplicateBookingFound.agendamento.protocolo}
+                                      </strong>
+                                      ).
+                                    </>
+                                  ) : (
+                                    "Já existe um agendamento ativo registrado com este contato. Por segurança, os dados ficam restritos ao navegador de origem."
                                   )}
-                                >
-                                  <span className="text-[11px] font-medium opacity-80">
-                                    {getFriendlyDayHeader(d.dataIso)}
-                                  </span>
-                                  <span className="text-lg font-bold font-mono tabular-nums mt-0.5">
-                                    {formatDayMonthShort(d.dataIso)}
-                                  </span>
-                                  <span
+                                </p>
+                              </div>
+                            </div>
+                            {isBookingSavedInBrowser(duplicateBookingFound.agendamento.protocolo) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenExistingBookingSelfService(duplicateBookingFound)
+                                }
+                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Remarcar Meu Agendamento
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {upcomingDates.filter((d) => d.vagasDia > 0).length === 0 ? (
+                          <div className="p-6 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl text-center space-y-1.5">
+                            <Calendar className="w-8 h-8 text-neutral-400 mx-auto" />
+                            <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                              Nenhuma data disponível dentro da programação deste evento.
+                            </p>
+                            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                              {targetEvent.modo_datas === "DATAS_ESPECIFICAS"
+                                ? "Aguardando novas datas específicas serem liberadas pela equipe."
+                                : targetEvent.data_inicio && !targetEvent.data_fim
+                                ? `Início programado a partir de ${formatDateBR(
+                                    targetEvent.data_inicio
+                                  )}.`
+                                : targetEvent.data_inicio && targetEvent.data_fim
+                                ? `Período do evento: ${formatDateBR(
+                                    targetEvent.data_inicio
+                                  )} até ${formatDateBR(targetEvent.data_fim)}.`
+                                : "Aguardando liberação de novos horários."}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                            {upcomingDates
+                              .filter((d) => d.vagasDia > 0)
+                              .map((d) => {
+                                const isSelected = selectedDate === d.dataIso;
+                                return (
+                                  <button
+                                    key={d.dataIso}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedDate(d.dataIso);
+                                      setSelectedSlot(null);
+                                      setStep(2);
+                                    }}
                                     className={cn(
-                                      "text-[10px] uppercase mt-0.5",
+                                      "p-3.5 rounded-xl border text-center transition-all flex flex-col items-center justify-center min-h-[84px] cursor-pointer",
                                       isSelected
-                                        ? "text-white/80"
-                                        : "text-neutral-500 dark:text-neutral-400"
+                                        ? "bg-orange-600 border-orange-600 text-white shadow-sm"
+                                        : "bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:border-orange-500 hover:bg-orange-50/60 dark:hover:bg-neutral-900"
                                     )}
                                   >
-                                    {d.diaSemana}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                        </div>
+                                    <span className="text-[11px] font-medium opacity-80">
+                                      {getFriendlyDayHeader(d.dataIso)}
+                                    </span>
+                                    <span className="text-lg font-bold font-mono tabular-nums mt-0.5">
+                                      {formatDayMonthShort(d.dataIso)}
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "text-[10px] uppercase mt-0.5",
+                                        isSelected
+                                          ? "text-white/80"
+                                          : "text-neutral-500 dark:text-neutral-400"
+                                      )}
+                                    >
+                                      {d.diaSemana}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -2533,8 +2682,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </label>
                             <input
                               type="tel"
+                              inputMode="tel"
                               required
                               maxLength={15}
+                              pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
+                              title="Informe o DDD + número com 10 ou 11 dígitos (ex: (11) 99999-9999)"
                               value={whatsapp}
                               onChange={(e) => setWhatsapp(applyWhatsAppMask(e.target.value))}
                               placeholder="(11) 99999-9999"
@@ -2548,8 +2700,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </label>
                             <input
                               type="email"
+                              inputMode="email"
+                              pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
+                              title="Informe um e-mail válido contendo @ (ex: seuemail@exemplo.com)"
                               value={email}
-                              onChange={(e) => setEmail(e.target.value)}
+                              onChange={(e) => setEmail(sanitizeEmailInput(e.target.value))}
                               placeholder="seuemail@exemplo.com"
                               className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
                             />
@@ -2568,32 +2723,19 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                     {labelLocalCampo} <span className="text-rose-500">*</span>
                                   </label>
                                   {temOpcoesLocal ? (
-                                    <div className="space-y-2">
-                                      <select
-                                        required
-                                        value={localEscolha}
-                                        onChange={(e) => setLocalEscolha(e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                                      >
-                                        <option value="">Selecione...</option>
-                                        {targetEvent.local_opcoes!.map((loc, idx) => (
-                                          <option key={idx} value={loc}>
-                                            {loc}
-                                          </option>
-                                        ))}
-                                        <option value="__OUTRO__">Outro (digitar)...</option>
-                                      </select>
-                                      {localEscolha === "__OUTRO__" && (
-                                        <input
-                                          type="text"
-                                          required
-                                          value={localOutro}
-                                          onChange={(e) => setLocalOutro(e.target.value)}
-                                          placeholder={`Informe: ${labelLocalCampo}`}
-                                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                                        />
-                                      )}
-                                    </div>
+                                    <select
+                                      required
+                                      value={localEscolha}
+                                      onChange={(e) => setLocalEscolha(e.target.value)}
+                                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                    >
+                                      <option value="">Selecione...</option>
+                                      {targetEvent.local_opcoes!.map((loc, idx) => (
+                                        <option key={idx} value={loc}>
+                                          {loc}
+                                        </option>
+                                      ))}
+                                    </select>
                                   ) : (
                                     <input
                                       type="text"
@@ -2657,16 +2799,81 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </label>
                         </div>
 
+                        {duplicateBookingFound && (
+                          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-xl text-xs space-y-2">
+                            <div className="flex items-start gap-2">
+                              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-bold">
+                                  Agendamento já existente para este evento
+                                </p>
+                                <p className="text-[11px] opacity-95 mt-0.5">
+                                  {isBookingSavedInBrowser(
+                                    duplicateBookingFound.agendamento.protocolo
+                                  ) ? (
+                                    <>
+                                      Já existe uma reserva ativa para este{" "}
+                                      {duplicateBookingFound.matchedBy === "ambos"
+                                        ? "WhatsApp e e-mail"
+                                        : duplicateBookingFound.matchedBy === "whatsapp"
+                                        ? "WhatsApp"
+                                        : "e-mail"}{" "}
+                                      em{" "}
+                                      <strong>
+                                        {formatDateBR(
+                                          duplicateBookingFound.agendamento.data_agendamento
+                                        )}
+                                      </strong>{" "}
+                                      às{" "}
+                                      <strong>
+                                        {duplicateBookingFound.agendamento.hora_inicio}
+                                      </strong>{" "}
+                                      (Protocolo{" "}
+                                      <strong className="font-mono">
+                                        {duplicateBookingFound.agendamento.protocolo}
+                                      </strong>
+                                      ). Não é permitido agendar duas vezes no mesmo evento.
+                                    </>
+                                  ) : (
+                                    `Já existe uma reserva ativa com este ${
+                                      duplicateBookingFound.matchedBy === "ambos"
+                                        ? "WhatsApp e e-mail"
+                                        : duplicateBookingFound.matchedBy === "whatsapp"
+                                        ? "WhatsApp"
+                                        : "e-mail"
+                                    } para este evento. Não é permitido realizar dois agendamentos.`
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                            {isBookingSavedInBrowser(
+                              duplicateBookingFound.agendamento.protocolo
+                            ) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenExistingBookingSelfService(duplicateBookingFound)
+                                }
+                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer"
+                              >
+                                Gerenciar ou Remarcar Meu Agendamento
+                              </button>
+                            )}
+                          </div>
+                        )}
+
                         <button
                           type="submit"
-                          disabled={submitting}
-                          className="w-full py-3 px-6 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                          disabled={submitting || Boolean(duplicateBookingFound)}
+                          className="w-full py-3 px-6 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
                         >
                           {submitting ? (
                             <>
                               <Loader2 className="w-4 h-4 animate-spin" />
                               <span>Verificando Vagas e Confirmando...</span>
                             </>
+                          ) : duplicateBookingFound ? (
+                            <span>Agendamento Já Registrado para Este Contato</span>
                           ) : (
                             <>
                               <CheckCircle2 className="w-4 h-4" />

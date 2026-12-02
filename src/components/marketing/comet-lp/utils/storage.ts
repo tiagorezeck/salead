@@ -1,6 +1,7 @@
 import { LandingPage, LeadSubmission, DEFAULT_HEADER_NAV } from "../types/landingPage";
 import { PRESET_TEMPLATES } from "../data/templates";
 import { cloudStore } from "@/services/cloudStorageService";
+import { generateShortLpSlug } from "@/lib/lp-short-links";
 
 function getLpTs(p: any): number {
   if (!p || typeof p !== "object") return 0;
@@ -239,11 +240,13 @@ export function deleteLandingPage(id: string): LandingPage[] {
 export const deleteLandingPageFromStorage = deleteLandingPage;
 
 export function duplicateLandingPage(page: LandingPage): LandingPage {
+  const existingSlugs = loadSavedLandingPages().map((p) => p.slug);
+  const shortSlug = generateShortLpSlug(page.title || page.slug || "lp", { existingSlugs });
   const newPage: LandingPage = {
     ...JSON.parse(JSON.stringify(page)),
     id: `page_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     title: `${page.title} (Cópia)`,
-    slug: `${page.slug}-copia`,
+    slug: shortSlug,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     viewsCount: 0,

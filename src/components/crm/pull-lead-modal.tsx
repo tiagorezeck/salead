@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { 
   X, 
   Search, 
@@ -59,8 +59,13 @@ export function PullLeadModal({
   const [claimNote, setClaimNote] = useState<string>("");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Sincroniza estado quando o modal é aberto
+  const wasOpenRef = useRef(false);
+
+  // Sincroniza estado apenas ao abrir o modal (evita resetar seleção durante polling de leads)
   useEffect(() => {
+    const justOpened = isModalOpen && !wasOpenRef.current;
+    wasOpenRef.current = isModalOpen;
+
     if (isModalOpen) {
       if (effectivePreselectedLeadId) {
         const target = leads.find(l => l.id === effectivePreselectedLeadId);
@@ -69,12 +74,14 @@ export function PullLeadModal({
         }
       }
 
-      // Define pipeline de destino
+      if (!justOpened) return;
+
+      // Define pipeline de destino apenas na abertura do modal
       let matchedPipe: Pipeline | undefined;
-      if (effectiveInitialPipelineId) {
+      if (effectiveInitialPipelineId && effectiveInitialPipelineId !== "all") {
         matchedPipe = pipelines.find(p => p.id === effectiveInitialPipelineId);
       }
-      
+
       if (!matchedPipe) {
         const userRole = currentUser?.role?.toLowerCase() || "";
         matchedPipe = pipelines.find(p => {
@@ -83,7 +90,7 @@ export function PullLeadModal({
                  (userRole.includes("ldr") && pr.includes("ldr")) ||
                  (userRole.includes("seller") && pr.includes("seller")) ||
                  (userRole.includes("closer") && pr.includes("closer"));
-        }) || pipelines[0];
+        }) || pipelines.find(p => p.id === "sdr") || pipelines.find(p => p.id === "prospection") || pipelines[0];
       }
 
       if (matchedPipe) {

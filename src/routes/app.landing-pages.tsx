@@ -30,6 +30,7 @@ import { HERO_MODELS } from "@/components/marketing/comet-lp/components/HeroMode
 import { cn } from "@/lib/utils";
 import { uid } from "@/lib/lp-store";
 import { cloudStore } from "@/services/cloudStorageService";
+import { generateShortLpSlug, getLpPublicSlug } from "@/lib/lp-short-links";
 
 export const Route = createFileRoute("/app/landing-pages")({
   component: LPPage,
@@ -131,7 +132,8 @@ function LPPage() {
             return v.toString(16);
           });
           
-      const newSlug = `lp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      const existingSlugs = landingPages.map((p: any) => p?.slug);
+      const newSlug = generateShortLpSlug(baseName, { existingSlugs });
 
       // Deep clone do objeto original
       const duplicatedObject: any = JSON.parse(JSON.stringify(lpToDuplicate));
@@ -261,18 +263,23 @@ function LPPage() {
 
   // Criar Página em Branco no Novo Motor COMET
   const handleCreateBlankComet = async () => {
+    const blankTitle = `Nova Landing Page ${landingPages.length + 1}`;
     const blankPage = createBlankCometLP(
-      `Nova Landing Page ${landingPages.length + 1}`,
+      blankTitle,
       company?.name || "COMET CRM"
     );
     const stableUuid =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : blankPage.id;
+    const shortSlug = generateShortLpSlug(blankPage.title || blankTitle, {
+      existingSlugs: landingPages.map((p: any) => p?.slug),
+    });
     const dbItem = {
       ...blankPage,
       id: stableUuid,
       name: blankPage.title,
+      slug: shortSlug,
       type: "COMET CRO",
       template: "COMET",
       status: "Ativa",
@@ -297,12 +304,15 @@ function LPPage() {
         ? crypto.randomUUID()
         : `lp_${uid()}`;
     const tplModel = tpl?.hero?.model || tpl?.heroModel || tpl?.hero_model || "split_image";
+    const shortSlug = generateShortLpSlug(tpl.slug || tpl.title || "lp", {
+      existingSlugs: landingPages.map((p: any) => p?.slug),
+    });
     const newPage = {
       ...tpl,
       id: stableUuid,
       title: `${tpl.title} (Cópia)`,
       name: `${tpl.title} (Cópia)`,
-      slug: `${tpl.slug || "lp"}-${uid().slice(0, 6)}`,
+      slug: shortSlug,
       heroModel: tplModel,
       hero_model: tplModel,
       hero: tpl.hero ? { ...tpl.hero, model: tplModel } : { model: tplModel },
@@ -328,21 +338,27 @@ function LPPage() {
   // Salvar LP Externa por URL (Modelo 1)
   const handleSaveExternalLP = async ({ 
     name, 
+    slug,
     externalUrl, 
     surveyId,
     bannerUrl,
     description 
   }: { 
     name: string; 
+    slug?: string;
     externalUrl: string; 
     surveyId?: string;
     bannerUrl?: string;
     description?: string;
   }) => {
+    const shortSlug = generateShortLpSlug(slug || name, {
+      existingSlugs: landingPages.map((p: any) => p?.slug),
+    });
     const newExternalLP = {
       id: `lp_ext_${uid()}`,
       name,
       title: name,
+      slug: shortSlug,
       externalUrl,
       surveyId: surveyId || null,
       imageUrl: bannerUrl || "https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=1200&q=80",
@@ -1021,10 +1037,10 @@ function LPPage() {
                         <Copy className="h-3.5 w-3.5" />
                         <span>Duplicar LP</span>
                       </button>
-                      <Link
-                        to="/lp/$id"
-                        params={{ id: selectedLP.slug || selectedLP.id }}
+                      <a
+                        href={`/${encodeURIComponent(getLpPublicSlug(selectedLP))}`}
                         target="_blank"
+                        rel="noopener noreferrer"
                         onClick={(e) => {
                           e.stopPropagation();
                           try {
@@ -1040,7 +1056,7 @@ function LPPage() {
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         <span>Abrir Página</span>
-                      </Link>
+                      </a>
                     </>
                   ) : (
                     <>
@@ -1376,6 +1392,11 @@ function LPPage() {
                         {lp.name || lp.title || "Landing Page"}
                       </h3>
 
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-primary/90 truncate">
+                        <LinkIcon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">/{getLpPublicSlug(lp)}</span>
+                      </div>
+
                       {isExternal && lp.externalUrl && (
                         <div className="flex items-center gap-1 text-[11px] text-muted-foreground truncate">
                           <LinkIcon className="h-3 w-3 shrink-0 text-blue-600" />
@@ -1522,10 +1543,10 @@ function LPPage() {
                       <span className="text-[11px]">{isSelected ? "No Preview" : "Ver Hero"}</span>
                     </button>
 
-                    <Link 
-                      to="/lp/$id" 
-                      params={{ id: lp.slug || lp.id }} 
-                      target="_blank" 
+                    <a
+                      href={`/${encodeURIComponent(getLpPublicSlug(lp))}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       onClick={(e) => {
                         e.stopPropagation();
                         try {
@@ -1541,7 +1562,7 @@ function LPPage() {
                     >
                       <ExternalLink className="h-3 w-3 text-primary" /> 
                       <span>{isExternal ? "Acessar" : "Abrir"}</span>
-                    </Link>
+                    </a>
 
                     <button 
                       type="button"
@@ -1600,9 +1621,13 @@ function LPPage() {
                 generatedPage.id && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(generatedPage.id)
                   ? generatedPage.id
                   : (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `lp_${uid()}`);
+              const shortSlug = generateShortLpSlug(generatedPage.slug || generatedPage.title || "lp", {
+                existingSlugs: landingPages.map((p: any) => p?.slug),
+              });
               const newLP = {
                 ...generatedPage,
                 id: stableId,
+                slug: shortSlug,
                 heroModel: genHeroModel,
                 hero_model: genHeroModel,
                 hero: generatedPage.hero ? { ...generatedPage.hero, model: genHeroModel } : { model: genHeroModel },

@@ -23,14 +23,24 @@ import { DEFAULT_PIPELINES } from "@/data/mock";
 
 const DAY_KEYS = ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SAB"] as const;
 
+export const DIAS_SEMANA_MAP: Record<string, string> = {
+  SEG: "Segunda-feira",
+  TER: "Terça-feira",
+  QUA: "Quarta-feira",
+  QUI: "Quinta-feira",
+  SEX: "Sexta-feira",
+  SAB: "Sábado",
+  DOM: "Domingo",
+};
+
 export const WEEKDAY_OPTIONS = [
-  { id: "SEG", label: "Seg" },
-  { id: "TER", label: "Ter" },
-  { id: "QUA", label: "Qua" },
-  { id: "QUI", label: "Qui" },
-  { id: "SEX", label: "Sex" },
-  { id: "SAB", label: "Sáb" },
-  { id: "DOM", label: "Dom" },
+  { id: "SEG", label: "Seg", fullLabel: "Segunda" },
+  { id: "TER", label: "Ter", fullLabel: "Terça" },
+  { id: "QUA", label: "Qua", fullLabel: "Quarta" },
+  { id: "QUI", label: "Qui", fullLabel: "Quinta" },
+  { id: "SEX", label: "Sex", fullLabel: "Sexta" },
+  { id: "SAB", label: "Sáb", fullLabel: "Sábado" },
+  { id: "DOM", label: "Dom", fullLabel: "Domingo" },
 ];
 
 export function formatDateBR(isoDate?: string): string {
@@ -55,8 +65,13 @@ export function normalizeWhatsApp(phone?: string): string {
 }
 
 export function applyWhatsAppMask(value: string): string {
-  const digits = value.replace(/\D/g, "").slice(0, 11);
-  if (digits.length <= 2) return digits;
+  let digits = value.replace(/\D/g, "");
+  if (digits.length > 11 && digits.startsWith("55")) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 11);
+  if (digits.length === 0) return "";
+  if (digits.length <= 2) return `(${digits}`;
   if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
   if (digits.length <= 10) {
     return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
@@ -71,6 +86,10 @@ export function isValidBRPhone(phone?: string): boolean {
     digits = digits.slice(2);
   }
   return digits.length === 10 || digits.length === 11;
+}
+
+export function sanitizeEmailInput(val: string): string {
+  return val.replace(/\s+/g, "");
 }
 
 export function sanitizeEmail(val: string): string {
@@ -188,10 +207,17 @@ export function getDefaultUnavailableMessage(reason?: AgendaUnavailableReason): 
   if (reason === "ENCERRADO") {
     return "Este evento já foi encerrado. Cadastre-se na lista de espera para ser avisado sobre próximas turmas ou edições.";
   }
-  if (reason === "LOTADO") {
+  if (reason === "LOTADO" || reason === "SEM_VAGAS") {
     return "Todas as vagas disponíveis para este período foram preenchidas. Entre na lista de espera para receber aviso caso abra uma vaga.";
   }
   return "A agenda pública deste evento está temporariamente fechada. Cadastre seus dados na lista de espera para prioridade no atendimento.";
+}
+
+function resolveEventDateMode(evento: AgendaEvent): "SEMANAL" | "MENSAL" | "TOTAL" | "DATAS_ESPECIFICAS" | "RECORRENTE" | "PERIODO" {
+  if (evento.modo_datas) return evento.modo_datas;
+  if (evento.recorrencia_ativa) return "TOTAL";
+  if (evento.data_inicio && evento.data_fim) return "PERIODO";
+  return "RECORRENTE";
 }
 
 export function getEventSlotsForDate(
@@ -212,26 +238,55 @@ export function getEventSlotsForDate(
   const evento = events.find((e) => e.id_evento === idEvento);
   if (!evento) return [];
 
-  const weekday = getWeekdayKey(isoDate);
+  const modo = resolveEventDateMode(evento);
+  const isDatasEspecificas = modo === "DATAS_ESPECIFICAS";
   const eventDays = normalizeWeekdayList(evento.dias_semana);
-  if (eventDays.length > 0 && !eventDays.includes(weekday)) {
+
+  const baseDateStr = evento.data_inicio || isoDate;
+  const baseDate = new Date(`${baseDateStr}T00:00:00`);
+  const checkDate = new Date(`${isoDate}T00:00:00`);
+
+  if (isDatasEspecificas) {
+    const listaDatas = Array.isArray(evento.datas_especificas) ? evento.datas_especificas : [];
+    if (!listaDatas.includes(isoDate)) return [];
+  } else if (modo === "SEMANAL") {
+    const dayOfWeek = baseDate.getDay();
+    const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const monday = new Date(baseDate);
+    monday.setDate(baseDate.getDate() + diffToMon);
+    const sunday = new Date(monday);
+    sunday.setDate(monday.getDate() + 6);
+    const monIso = getLocalTodayIso(monday);
+    const sunIso = getLocalTodayIso(sunday);
+    if (isoDate < monIso || isoDate > sunIso) return [];
+  } else if (modo === "MENSAL") {
+    if (
+      checkDate.getFullYear() !== baseDate.getFullYear() ||
+      checkDate.getMonth() !== baseDate.getMonth()
+    ) {
+      return [];
+    }
+  } else if (modo === "TOTAL") {
+    if (evento.data_inicio && isoDate < evento.data_inicio) return [];
+    if (evento.data_inicio && checkDate.getFullYear() !== baseDate.getFullYear()) return [];
+  } else if (modo === "PERIODO") {
+    if (evento.data_inicio && isoDate < evento.data_inicio) return [];
+    if (evento.data_fim && isoDate > evento.data_fim) return [];
+  } else if (modo === "RECORRENTE") {
+    if (evento.data_inicio && isoDate < evento.data_inicio) return [];
+  }
+
+  const weekday = getWeekdayKey(isoDate);
+  if (!isDatasEspecificas && eventDays.length > 0 && !eventDays.includes(weekday)) {
     return [];
   }
 
   const eventSchedules = schedules
     .filter((s) => {
       if (s.id_evento !== idEvento || s.ativo === false) return false;
+      if (!Array.isArray(s.dias_aplicaveis)) return true;
       const slotDays = normalizeWeekdayList(s.dias_aplicaveis);
-      if (slotDays.length > 0) {
-        // Se dias_aplicaveis não possui nenhuma interseção com dias_semana do evento
-        // (bug legado quando o usuário alterou dias da semana após abrir o modal),
-        // herda automaticamente os dias_semana do evento.
-        if (eventDays.length > 0 && !slotDays.some((d) => eventDays.includes(d))) {
-          return true;
-        }
-        return slotDays.includes(weekday);
-      }
-      return true;
+      return slotDays.includes(weekday);
     })
     .sort((a, b) => String(a.hora_inicio || "").localeCompare(String(b.hora_inicio || "")));
 
@@ -305,44 +360,128 @@ export function getEventUpcomingDates(
   },
   evento: AgendaEvent
 ): Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }> {
-  const rawMaxDays = Math.min(Math.max(Number(evento.dias_antecedencia_max || 30), 1), 120);
-  const eventDays = normalizeWeekdayList(evento.dias_semana);
-  const base = new Date();
   const monthNames = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+  const eventDays = normalizeWeekdayList(evento.dias_semana);
+  const diasPermitidos =
+    eventDays.length > 0 ? eventDays : ["SEG", "TER", "QUA", "QUI", "SEX", "SAB", "DOM"];
 
-  const scanDates = (daysLimit: number) => {
-    const out: Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }> = [];
-    for (let i = 0; i < daysLimit; i++) {
-      const dt = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i);
-      const yyyy = dt.getFullYear();
-      const mm = String(dt.getMonth() + 1).padStart(2, "0");
-      const dd = String(dt.getDate()).padStart(2, "0");
-      const dataIso = `${yyyy}-${mm}-${dd}`;
-      const weekday = DAY_KEYS[dt.getDay()];
+  const hoje = new Date();
+  hoje.setHours(0, 0, 0, 0);
+  const hojeIso = getLocalTodayIso(hoje);
+  const amanha = new Date(hoje);
+  amanha.setDate(hoje.getDate() + 1);
+  const amanhaIso = getLocalTodayIso(amanha);
 
-      if (eventDays.length > 0 && !eventDays.includes(weekday)) {
-        continue;
-      }
+  const modo = resolveEventDateMode(evento);
+  const baseDateStr = evento.data_inicio || hojeIso;
+  const baseDate = new Date(`${baseDateStr}T00:00:00`);
 
-      const slots = getEventSlotsForDate(db, evento.id_evento, dataIso);
-      if (slots.length === 0) continue;
-
-      const vagasDia = slots.reduce((sum, s) => sum + (s.disponivel ? s.vagas_restantes : 0), 0);
-      out.push({
-        dataIso,
-        diaSemana: weekday,
-        rotulo: `${dd} ${monthNames[dt.getMonth()]}`,
-        vagasDia,
-      });
-    }
-    return out;
+  const schedules = Array.isArray(db.agendaSchedules) ? db.agendaSchedules : [];
+  const horariosAtivosEvento = schedules.filter(
+    (h) => h.id_evento === evento.id_evento && h.ativo !== false
+  );
+  const hasSlotForWeekday = (abrev: string) => {
+    if (horariosAtivosEvento.length === 0) return false;
+    return horariosAtivosEvento.some((h) => {
+      if (!Array.isArray(h.dias_aplicaveis)) return true;
+      return normalizeWeekdayList(h.dias_aplicaveis).includes(abrev);
+    });
   };
 
-  let out = scanDates(rawMaxDays);
-  // Se janela curta (< 7 dias, ex: usuário configurou 1 dia para um evento de sábado) não alcança o próximo dia da semana escolhido,
-  // garante alcance mínimo de 7 dias para exibir pelo menos a próxima ocorrência válida.
-  if (out.length === 0 && rawMaxDays < 7) {
-    out = scanDates(7);
+  const formatLabel = (iso: string, dt: Date) => {
+    if (iso === hojeIso) return "Hoje";
+    if (iso === amanhaIso) return "Amanhã";
+    const dd = String(dt.getDate()).padStart(2, "0");
+    return `${dd} ${monthNames[dt.getMonth()]}`;
+  };
+
+  const pushIfValid = (
+    out: Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }>,
+    iso: string,
+    dt: Date
+  ) => {
+    const abrev = DAY_KEYS[dt.getDay()];
+    if (!hasSlotForWeekday(abrev)) return;
+    const slots = getEventSlotsForDate(db, evento.id_evento, iso);
+    if (slots.length === 0) return;
+    const vagasDia = slots.reduce((sum, s) => sum + (s.disponivel ? s.vagas_restantes : 0), 0);
+    out.push({
+      dataIso: iso,
+      diaSemana: abrev,
+      rotulo: formatLabel(iso, dt),
+      vagasDia,
+    });
+  };
+
+  if (modo === "DATAS_ESPECIFICAS") {
+    const out: Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }> = [];
+    const especificas = Array.isArray(evento.datas_especificas)
+      ? [...evento.datas_especificas].filter((iso) => iso >= hojeIso).sort()
+      : [];
+    for (const iso of especificas) {
+      const dt = new Date(`${iso}T00:00:00`);
+      pushIfValid(out, iso, dt);
+    }
+    return out;
+  }
+
+  if (modo === "SEMANAL") {
+    const out: Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }> = [];
+    const dayOfWeek = baseDate.getDay();
+    const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const monday = new Date(baseDate);
+    monday.setDate(baseDate.getDate() + diffToMon);
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + i);
+      const iso = getLocalTodayIso(d);
+      if (iso < hojeIso) continue;
+      if (evento.data_inicio && iso < evento.data_inicio) continue;
+      const abrev = DAY_KEYS[d.getDay()];
+      if (!diasPermitidos.includes(abrev)) continue;
+      pushIfValid(out, iso, d);
+    }
+    return out;
+  }
+
+  if (modo === "MENSAL") {
+    const out: Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }> = [];
+    const year = baseDate.getFullYear();
+    const month = baseDate.getMonth();
+    const firstDay = new Date(year, month, 1);
+    const lastDay = new Date(year, month + 1, 0);
+    const curr = new Date(firstDay);
+    while (curr <= lastDay && out.length < 35) {
+      const iso = getLocalTodayIso(curr);
+      if (iso >= hojeIso && (!evento.data_inicio || iso >= evento.data_inicio)) {
+        const abrev = DAY_KEYS[curr.getDay()];
+        if (diasPermitidos.includes(abrev)) {
+          pushIfValid(out, iso, new Date(curr));
+        }
+      }
+      curr.setDate(curr.getDate() + 1);
+    }
+    return out;
+  }
+
+  const rawMaxDays = Math.min(Math.max(Number(evento.dias_antecedencia_max || 60), 7), 180);
+  const scanDays = modo === "PERIODO" || modo === "TOTAL" ? Math.max(rawMaxDays, 120) : rawMaxDays;
+  const inicioStr = evento.data_inicio && evento.data_inicio > hojeIso ? evento.data_inicio : hojeIso;
+  const fimStr = modo === "PERIODO" ? evento.data_fim || "" : "";
+
+  const out: Array<{ dataIso: string; diaSemana: string; rotulo: string; vagasDia: number }> = [];
+  for (let i = 0; i < scanDays; i++) {
+    const dt = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() + i);
+    const iso = getLocalTodayIso(dt);
+    if (iso < inicioStr) continue;
+    if (fimStr && iso > fimStr) break;
+    if (modo === "TOTAL" && evento.data_inicio && dt.getFullYear() !== baseDate.getFullYear()) {
+      break;
+    }
+    const abrev = DAY_KEYS[dt.getDay()];
+    if (!diasPermitidos.includes(abrev)) continue;
+    pushIfValid(out, iso, dt);
+    if (out.length >= 45) break;
   }
 
   return out;
@@ -363,7 +502,10 @@ export function getEventAvailabilitySummary(
   vagasTotais: number;
   proximoDia?: { dataIso: string; rotulo: string };
 } {
-  if (evento.status === "ENCERRADO") {
+  if (
+    evento.status === "ENCERRADO" ||
+    (evento.agenda_publica_ativa === false && evento.motivo_indisponivel === "ENCERRADO")
+  ) {
     return {
       disponivel: false,
       motivo: "ENCERRADO",
@@ -387,7 +529,7 @@ export function getEventAvailabilitySummary(
   const firstOpen = dates.find((d) => d.vagasDia > 0);
 
   if (!firstOpen || vagasTotais <= 0) {
-    const reason: AgendaUnavailableReason = dates.length > 0 ? "LOTADO" : "AGENDA_FECHADA";
+    const reason: AgendaUnavailableReason = dates.length > 0 ? "SEM_VAGAS" : "AGENDA_FECHADA";
     return {
       disponivel: false,
       motivo: reason,
@@ -403,6 +545,80 @@ export function getEventAvailabilitySummary(
     vagasTotais,
     proximoDia: { dataIso: firstOpen.dataIso, rotulo: firstOpen.rotulo },
   };
+}
+
+export function findDuplicateBookingForEvent(
+  db: {
+    agendaEvents?: AgendaEvent[];
+    agendaBookings?: AgendaBooking[];
+    leads?: any[];
+  },
+  idOrSlug: string,
+  whatsapp?: string,
+  email?: string
+): {
+  agendamento: AgendaBooking;
+  evento: AgendaEvent;
+  lead: any | null;
+  matchedBy: "whatsapp" | "email" | "ambos";
+} | null {
+  const normTarget = (idOrSlug || "").trim().toLowerCase();
+  if (!normTarget) return null;
+
+  const events = Array.isArray(db.agendaEvents) ? db.agendaEvents : [];
+  const bookings = Array.isArray(db.agendaBookings) ? db.agendaBookings : [];
+  const leads = Array.isArray(db.leads) ? db.leads : [];
+
+  const evento = events.find(
+    (e) => e.slug.toLowerCase() === normTarget || e.id_evento.toLowerCase() === normTarget
+  );
+  if (!evento) return null;
+
+  const zapNorm = normalizeWhatsApp(whatsapp || "");
+  const emailNorm = sanitizeEmail(email || "");
+  if (!zapNorm && !emailNorm) return null;
+
+  const isSamePhone = (rawPhone?: string) => {
+    if (!zapNorm) return false;
+    const p = normalizeWhatsApp(rawPhone || "");
+    if (!p) return false;
+    if (p === zapNorm) return true;
+    return p.length >= 8 && zapNorm.length >= 8 && p.slice(-8) === zapNorm.slice(-8);
+  };
+
+  const matchingLeads = new Map<string, { lead: any; matchZap: boolean; matchEmail: boolean }>();
+  for (const l of leads) {
+    if (!l || l.excluido) continue;
+    const matchZap = isSamePhone(l.whatsapp);
+    const lEmail = sanitizeEmail(l.email || "");
+    const matchEmail = Boolean(emailNorm && lEmail && lEmail === emailNorm);
+    if (matchZap || matchEmail) {
+      matchingLeads.set(l.id, { lead: l, matchZap, matchEmail });
+    }
+  }
+
+  for (const b of bookings) {
+    if (b.id_evento !== evento.id_evento || b.status === "CANCELADO") continue;
+    const leadInfo = b.id_lead ? matchingLeads.get(b.id_lead) : undefined;
+    const directZap = isSamePhone(b.lead_whatsapp);
+    const directEmail = Boolean(emailNorm && sanitizeEmail(b.lead_email || "") === emailNorm);
+
+    const matchZap = Boolean(leadInfo?.matchZap || directZap);
+    const matchEmail = Boolean(leadInfo?.matchEmail || directEmail);
+
+    if (matchZap || matchEmail) {
+      const matchedBy: "whatsapp" | "email" | "ambos" =
+        matchZap && matchEmail ? "ambos" : matchZap ? "whatsapp" : "email";
+      return {
+        agendamento: b,
+        evento,
+        lead: leadInfo?.lead || leads.find((l) => l?.id === b.id_lead) || null,
+        matchedBy,
+      };
+    }
+  }
+
+  return null;
 }
 
 function resolveBookingLeadOwnerAndPipeline(draft: any): {
@@ -523,6 +739,24 @@ export function applyPublicBookingToDraft(
     throw new Error(summary.mensagem || "Este evento não está aceitando agendamentos no momento.");
   }
 
+  const duplicado = findDuplicateBookingForEvent(
+    draft,
+    evento.id_evento,
+    payload.whatsapp,
+    payload.email
+  );
+  if (duplicado) {
+    const motivoContato =
+      duplicado.matchedBy === "ambos"
+        ? "WhatsApp e e-mail"
+        : duplicado.matchedBy === "whatsapp"
+        ? "WhatsApp"
+        : "e-mail";
+    throw new Error(
+      `Você já possui um agendamento ativo para este evento (${formatDateBR(duplicado.agendamento.data_agendamento)} às ${duplicado.agendamento.hora_inicio} · Protocolo ${duplicado.agendamento.protocolo}) com este mesmo ${motivoContato}. Não é permitido realizar mais de um agendamento para o mesmo evento.`
+    );
+  }
+
   const slots = getEventSlotsForDate(draft, evento.id_evento, payload.data);
   const targetSlot = slots.find((s) => s.hora_inicio === payload.hora_inicio);
   if (!targetSlot || !targetSlot.disponivel || targetSlot.vagas_restantes <= 0) {
@@ -536,6 +770,38 @@ export function applyPublicBookingToDraft(
 
   const cleanPhone = (payload.whatsapp || "").replace(/\D/g, "");
   const normEmail = sanitizeEmail(payload.email || "");
+
+  let localNorm = (payload.local || "").trim();
+  let alunoGanhadorNorm = "";
+  if (payload.respostas_customizadas) {
+    const camposEvento = fields.filter((f) => f.id_evento === evento.id_evento);
+    for (const [cid, val] of Object.entries(payload.respostas_customizadas)) {
+      if (!val || !String(val).trim()) continue;
+      const campo = camposEvento.find((f) => f.id_campo === cid);
+      const refTxt = `${campo?.nome_campo || ""} ${campo?.label || ""}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      const isCampoAluno =
+        refTxt.includes("ganhador") ||
+        refTxt.includes("aluno") ||
+        refTxt.includes("estudante") ||
+        refTxt.includes("bolsista") ||
+        refTxt.includes("contemplado");
+      const isCampoLocal =
+        !isCampoAluno &&
+        (refTxt.includes("local") ||
+          refTxt.includes("escola") ||
+          refTxt.includes("bairro") ||
+          refTxt.includes("colegio"));
+      if (!localNorm && isCampoLocal) {
+        localNorm = String(val).trim();
+      }
+      if (!alunoGanhadorNorm && isCampoAluno) {
+        alunoGanhadorNorm = String(val).trim();
+      }
+    }
+  }
 
   // 1. Buscar lead existente por E-mail ou WhatsApp
   const existingLeadIdx = leads.findIndex((l) => {
@@ -589,7 +855,7 @@ export function applyPublicBookingToDraft(
   const calendarLink = buildGoogleCalendarTemplateLink({
     title: `${evento.nome} — ${payload.nome}`,
     description: `Protocolo: ${protocolo}\nParticipante: ${payload.nome}\nWhatsApp: ${payload.whatsapp}\n${customLines.join("\n")}`,
-    location: payload.local || evento.local_evento || "Online",
+    location: localNorm || evento.local_evento || "Online",
     date: payload.data,
     startTime: payload.hora_inicio,
     endTime: payload.hora_fim || targetSlot.hora_fim,
@@ -680,6 +946,8 @@ export function applyPublicBookingToDraft(
         eventId: evento.id_evento,
         eventName: evento.nome,
         eventSlug: evento.slug,
+        ...(localNorm ? { local: localNorm } : {}),
+        ...(alunoGanhadorNorm ? { aluno_ganhador: alunoGanhadorNorm } : {}),
       },
     };
   } else {
@@ -692,7 +960,7 @@ export function applyPublicBookingToDraft(
       googleEventId: protocolo,
       title: `${evento.nome} (${protocolo})`,
       description: [
-        payload.local ? `Local informado: ${payload.local}` : "",
+        localNorm ? `Local informado: ${localNorm}` : "",
         ...customLines,
       ]
         .filter(Boolean)
@@ -700,7 +968,7 @@ export function applyPublicBookingToDraft(
       date: payload.data,
       startTime: payload.hora_inicio,
       endTime: payload.hora_fim || targetSlot.hora_fim,
-      location: payload.local || evento.local_evento || "Online",
+      location: localNorm || evento.local_evento || "Online",
       attendees: [normEmail].filter(Boolean),
       calendarLink,
       responsibleUser: ownerName,
@@ -713,7 +981,7 @@ export function applyPublicBookingToDraft(
     const newLead = {
       id: leadId,
       name: payload.nome.trim(),
-      company: payload.empresa?.trim() || payload.local?.trim() || evento.nome,
+      company: payload.empresa?.trim() || localNorm || evento.nome,
       email: normEmail,
       whatsapp: payload.whatsapp.trim(),
       value: Number(linkedProduct?.salePrice || 0),
@@ -740,7 +1008,7 @@ export function applyPublicBookingToDraft(
           id: `act_agd_${Date.now()}`,
           type: "meeting",
           description: `AGENDAMENTO PÚBLICO CONFIRMADO (${protocolo})\nEvento: ${evento.nome}\nData: ${formatDateBR(payload.data)} às ${payload.hora_inicio} - ${payload.hora_fim || targetSlot.hora_fim}${
-            payload.local ? `\nLocal: ${payload.local}` : ""
+            localNorm ? `\nLocal: ${localNorm}` : ""
           }${customLines.length ? `\n\nRespostas:\n${customLines.join("\n")}` : ""}`,
           timestamp: nowIso,
           user: ownerName,
@@ -756,7 +1024,8 @@ export function applyPublicBookingToDraft(
         eventName: evento.nome,
         eventSlug: evento.slug,
         utms: payload.utms || {},
-        local: payload.local || "",
+        local: localNorm || "",
+        aluno_ganhador: alunoGanhadorNorm || "",
         customAnswers: payload.respostas_customizadas || {},
       },
     };
@@ -779,7 +1048,8 @@ export function applyPublicBookingToDraft(
     lead_nome: payload.nome.trim(),
     lead_whatsapp: payload.whatsapp.trim(),
     lead_email: normEmail,
-    lead_local: payload.local?.trim() || evento.local_evento,
+    lead_local: localNorm || evento.local_evento,
+    aluno_ganhador: alunoGanhadorNorm || undefined,
     responsavel_nome: ownerName,
     data_agendamento: payload.data,
     hora_inicio: payload.hora_inicio,
@@ -1278,3 +1548,104 @@ export function syncManualCrmMeetingToDraft(
   }
   draft.tasks = tasks;
 }
+
+export function deleteBookingFromDraft(draft: any, idAgendamento: string): boolean {
+  const bookings: AgendaBooking[] = Array.isArray(draft.agendaBookings) ? draft.agendaBookings : [];
+  const target = bookings.find((b) => b.id_agendamento === idAgendamento);
+  if (!target) return false;
+
+  draft.agendaBookings = bookings.filter((b) => b.id_agendamento !== idAgendamento);
+
+  if (Array.isArray(draft.agendaFormResponses)) {
+    draft.agendaFormResponses = draft.agendaFormResponses.filter(
+      (r: AgendaFormResponse) => r.id_agendamento !== idAgendamento
+    );
+  }
+
+  if (Array.isArray(draft.tasks)) {
+    const taskId = `task_agd_${idAgendamento}`;
+    draft.tasks = draft.tasks.filter((t: any) => t?.id !== taskId);
+  }
+
+  if (Array.isArray(draft.leads) && target.id_lead) {
+    draft.leads = draft.leads.map((l: any) => {
+      if (!l || l.id !== target.id_lead) return l;
+      const meta = l.metadata ? { ...l.metadata } : {};
+      if (
+        meta.calendarEvent &&
+        (meta.calendarEvent.bookingId === idAgendamento ||
+          meta.calendarEvent.protocolo === target.protocolo ||
+          meta.calendarEvent.googleEventId === target.protocolo)
+      ) {
+        delete meta.calendarEvent;
+      }
+      if (meta.lastBookingProtocol === target.protocolo) {
+        delete meta.lastBookingProtocol;
+      }
+      return {
+        ...l,
+        metadata: meta,
+      };
+    });
+  }
+
+  return true;
+}
+
+/**
+ * Comprime imagens selecionadas por upload para Data URL compacto (< 25 KB),
+ * mantendo o payload leve para sincronização com Google Sheets.
+ */
+export function compressImageFileToDataUrl(
+  file: File,
+  maxDimension: number = 256,
+  quality: number = 0.82
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Não foi possível ler o arquivo de imagem."));
+    reader.onload = (ev) => {
+      const dataUrl = typeof ev.target?.result === "string" ? ev.target.result : "";
+      if (!dataUrl) {
+        reject(new Error("Arquivo de imagem inválido."));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error("Formato de imagem não suportado pelo navegador."));
+      img.onload = () => {
+        try {
+          let width = img.width;
+          let height = img.height;
+          if (width > maxDimension || height > maxDimension) {
+            if (width >= height) {
+              height = Math.round((height * maxDimension) / width);
+              width = maxDimension;
+            } else {
+              width = Math.round((width * maxDimension) / height);
+              height = maxDimension;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          let compressed = canvas.toDataURL("image/webp", quality);
+          if (!compressed.startsWith("data:image/webp")) {
+            compressed = canvas.toDataURL("image/jpeg", quality);
+          }
+          resolve(compressed);
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+

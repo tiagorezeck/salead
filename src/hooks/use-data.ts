@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { startOfMonth, endOfMonth } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 import { toast } from "sonner";
 import { downloadDataFile } from "@/lib/data-portability";
 import { 
@@ -34,6 +35,7 @@ import { calculateMinQualification, parseLegacyMinScore } from "@/lib/min-qualif
 import { calculateLeadScore, calculateLeadTemperature } from "@/lib/scoring";
 import { SURVEY_PRESETS } from "@/lib/survey-templates";
 import { normalizePhone, validateEmail, parseCurrencyBR } from "@/lib/validators";
+import { generateShortLpSlug, normalizeSlugBasic } from "@/lib/lp-short-links";
 import { 
   getDriveConfig, 
   pushToGoogleDrive,
@@ -74,6 +76,7 @@ import type {
 import {
   applyBookingRescheduleToDraft,
   applyBookingStatusUpdateToDraft,
+  deleteBookingFromDraft,
   generateRandomCode,
   slugifyText,
 } from "@/lib/agenda-engine";
@@ -774,7 +777,7 @@ export const mapLPFromDb = (row: any): LandingPage => {
   const lpId = row.id || config.id || config.client_id || row.client_id || row.slug;
   const lpTitle = row.title || row.name || config.title || config.name || "Landing Page";
   const lpName = row.name || row.title || config.name || config.title || "Landing Page";
-  const lpSlug = row.slug || config.slug || (lpTitle ? lpTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-") : "");
+  const lpSlug = row.slug || config.slug || (lpTitle ? generateShortLpSlug(lpTitle) : "");
 
   const rawVisits = Number(row.visits) || Number(config.visits) || 0;
   const leadsCount = Number(row.leads_count ?? row.leads ?? config.leads) || 0;
@@ -872,7 +875,7 @@ export const mapLPToDb = (lp: Partial<LandingPage> & Record<string, any>) => {
       hero: lp.hero || config.hero,
       heroModel: heroModel,
       client_id: id || (config && config.id) || (config && config.client_id),
-      slug: lp.slug || (config && config.slug) || (lp.title || name ? (lp.title || name).toLowerCase().replace(/[^a-z0-9]+/g, "-") : undefined),
+      slug: lp.slug || (config && config.slug) || (lp.title || name ? generateShortLpSlug(String(lp.title || name)) : undefined),
       surveyId: lp.surveyId !== undefined ? lp.surveyId : (config && config.surveyId),
       agendaEventId: lp.agendaEventId !== undefined ? lp.agendaEventId : (config && config.agendaEventId),
       agendaEventSlug: lp.agendaEventSlug !== undefined ? lp.agendaEventSlug : (config && config.agendaEventSlug),
@@ -1141,6 +1144,12 @@ export function useData() {
           const source = item.source || item.Origem || `LP: ${pageTitle}`;
           const { minQual, minScore, temperature, score } = parseLeadMinAndScore(item);
 
+          const resolvedPipeId =
+            item.pipelineId ||
+            item.pipeline_id ||
+            (item.metadata && typeof item.metadata === "object" ? item.metadata.pipelineId || item.metadata.pipeline_id : undefined) ||
+            undefined;
+
           return {
             ...item,
             id: item.id || item["ID Lead"] || item["ID"] || `drive_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -1151,6 +1160,9 @@ export function useData() {
             value: Number(item.value || item.Valor) || 0,
             stage: item.stage || item["Fase / Etapa"] || "Leads",
             owner: item.owner || item.Responsável || "Inbound LP",
+            ...(resolvedPipeId ? { pipelineId: resolvedPipeId, pipeline_id: resolvedPipeId } : {}),
+            ...(item.dataTransferencia || item.data_transferencia ? { dataTransferencia: item.dataTransferencia || item.data_transferencia } : {}),
+            ...(item.dataMovimentacao || item.data_movimentacao ? { dataMovimentacao: item.dataMovimentacao || item.data_movimentacao } : {}),
             source,
             classification: item.classification || item.Classificação || "Lead",
             temperature,
@@ -1417,20 +1429,55 @@ export function useData() {
             });
           });
 
-          const dates = group.map(x => new Date(x.createdAt || 0).getTime()).filter(d => !isNaN(d) && d > 0);
+          const dates = group
+            .map(x => parseFlexibleDate(x.createdAt || (x as any).created_at)?.getTime() || 0)
+            .filter(d => d > 0);
           const earliestDate = dates.length > 0 ? new Date(Math.min(...dates)).toISOString() : group[0].createdAt;
           const maxValue = Math.max(...group.map(x => Number(x.value) || 0));
           const mergedCopilotDocs = Array.from(copilotDocsMap.values());
 
+          const getMovementMs = (x: any) =>
+            parseFlexibleDate(x.dataTransferencia || x.dataMovimentacao || x.updatedAt || x.updated_at)?.getTime() || 0;
+
+          const latestMovedRecord = [...group].sort((a, b) => {
+            const diff = getMovementMs(b) - getMovementMs(a);
+            if (diff !== 0) return diff;
+            const aHasPipe = a.pipelineId ? 1 : 0;
+            const bHasPipe = b.pipelineId ? 1 : 0;
+            if (bHasPipe !== aHasPipe) return bHasPipe - aHasPipe;
+            return (STAGE_PRIORITY[b.stage || ""] ?? 1) - (STAGE_PRIORITY[a.stage || ""] ?? 1);
+          })[0] || group[0];
+
+          const latestWithPipeline = group
+            .filter(x => Boolean(x.pipelineId || (x as any).pipeline_id))
+            .sort((a, b) => getMovementMs(b) - getMovementMs(a))[0];
+
+          const resolvedPipelineId =
+            latestMovedRecord.pipelineId ||
+            (latestMovedRecord as any).pipeline_id ||
+            latestWithPipeline?.pipelineId ||
+            (latestWithPipeline as any)?.pipeline_id ||
+            group[0].pipelineId;
+
+          const resolvedOwner =
+            latestMovedRecord.owner && latestMovedRecord.owner !== "Inbound LP"
+              ? latestMovedRecord.owner
+              : group.map(x => x.owner).find(o => o && o !== "Inbound LP" && o !== "Sem responsável" && o !== "Sem dono") ||
+                latestMovedRecord.owner ||
+                group[0].owner;
+
           const merged: Lead = {
             ...group[0],
+            ...latestMovedRecord,
             id: primaryId,
             name: bestName,
             company: bestComp,
             email: bestEmail,
             whatsapp: bestPhone,
             source: mergedSource || "Manual",
-            stage: bestStage,
+            stage: latestMovedRecord.dataTransferencia || latestMovedRecord.dataMovimentacao ? (latestMovedRecord.stage || bestStage) : bestStage,
+            ...(resolvedPipelineId ? { pipelineId: resolvedPipelineId } : {}),
+            ...(resolvedOwner ? { owner: resolvedOwner } : {}),
             value: maxValue,
             lpVisits: calculatedVisits,
             isCustomer: isCust,
@@ -1442,6 +1489,7 @@ export function useData() {
             copilotDocuments: mergedCopilotDocs,
             metadata: {
               ...(group[0].metadata || {}),
+              ...(latestMovedRecord.metadata || {}),
               ...(mergedCopilotDocs.length > 0 ? { copilotDocuments: mergedCopilotDocs } : {})
             },
             createdAt: earliestDate,
@@ -1459,7 +1507,7 @@ export function useData() {
       const consolidated = consolidateLeadsList(allRawLeads);
 
       return consolidated.sort((a, b) => 
-        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        (parseFlexibleDate(b.createdAt)?.getTime() || 0) - (parseFlexibleDate(a.createdAt)?.getTime() || 0)
       );
     } 
   }).data);
@@ -2364,20 +2412,57 @@ export function useData() {
     },
 
     updateLead: async (id: string, u: any) => { 
+      const targetLead = leads.find((l) => l.id === id);
+      const patchWithSnake = {
+        ...u,
+        ...(u.pipelineId !== undefined ? { pipeline_id: u.pipelineId } : {}),
+      };
+
       queryClient.setQueryData(['leads'], (old: any) => {
         if (!Array.isArray(old)) return old;
-        return old.map((lead: any) => lead.id === id ? { ...lead, ...u } : lead);
+        return old.map((lead: any) => lead.id === id ? { ...lead, ...patchWithSnake } : lead);
       });
 
       try {
         fetch(`/api/leads/${encodeURIComponent(id)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(u)
+          body: JSON.stringify(patchWithSnake)
         }).catch(() => {});
 
+        const normEmail = targetLead?.email?.trim().toLowerCase() || "";
+        const normPhone = targetLead?.whatsapp?.replace(/\D/g, "") || "";
+        const matchesLeadRow = (row: any) => {
+          if (!row) return false;
+          if (row.id === id) return true;
+          const rEmail = String(row.email || row.Email || "").trim().toLowerCase();
+          if (normEmail && normEmail.includes("@") && rEmail && rEmail === normEmail) return true;
+          const rPhone = String(row.whatsapp || row.WhatsApp || "").replace(/\D/g, "");
+          if (normPhone.length >= 8 && rPhone.length >= 8 && rPhone === normPhone) {
+            if (normEmail && rEmail && normEmail !== rEmail) return false;
+            return true;
+          }
+          return false;
+        };
+
         cloudStore.mutate((draft) => {
-          draft.leads = (draft.leads || []).map((l: any) => l.id === id ? { ...l, ...u } : l);
+          const currentLeads = Array.isArray(draft.leads) ? draft.leads : [];
+          let updatedAny = false;
+          draft.leads = currentLeads.map((l: any) => {
+            if (matchesLeadRow(l)) {
+              updatedAny = true;
+              return { ...l, ...patchWithSnake };
+            }
+            return l;
+          });
+          if (!updatedAny && targetLead) {
+            draft.leads = [{ ...targetLead, ...patchWithSnake, id }, ...draft.leads];
+          }
+          if (Array.isArray(draft.leads_landing_pages)) {
+            draft.leads_landing_pages = draft.leads_landing_pages.map((l: any) =>
+              matchesLeadRow(l) ? { ...l, ...patchWithSnake } : l
+            );
+          }
         }, { immediate: true });
       } catch (err) {
         console.warn("Aviso ao atualizar lead na nuvem:", err);
@@ -2762,6 +2847,20 @@ export function useData() {
       toast.success("Agendamento remarcado com sucesso!");
     },
 
+    deleteAgendaBooking: async (idAgendamento: string) => {
+      let deleted = false;
+      await cloudStore.mutateAndSync((draft) => {
+        deleted = deleteBookingFromDraft(draft, idAgendamento);
+      });
+      if (deleted) {
+        queryClient.invalidateQueries({ queryKey: ['agenda_bookings'] });
+        queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        queryClient.invalidateQueries({ queryKey: ['leads'] });
+        toast.success("Agendamento excluído definitivamente!");
+      }
+      return deleted;
+    },
+
     addAgendaCustomItem: async (item: Omit<AgendaCustomItem, "id" | "criado_em" | "concluido"> & { concluido?: boolean }) => {
       const nowIso = new Date().toISOString();
       const created: AgendaCustomItem = {
@@ -3129,6 +3228,15 @@ export function useData() {
       const generatedId = isUUID(lp.id) ? lp.id : (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : fallbackUuid);
       const heroModel = lp.hero?.model || lp.heroModel || lp.model || "split_image";
       const nowIso = new Date().toISOString();
+      const currentCacheForSlug = queryClient.getQueryData<LandingPage[]>(['landing_pages']) || [];
+      const cloudListForSlug = getLocalLandingPages();
+      const existingSlugs = [...currentCacheForSlug, ...cloudListForSlug].map((p: any) => p?.slug);
+      const rawInputSlug = String(lp.slug || "").trim();
+      const resolvedSlug =
+        rawInputSlug && !/^lp-\d{10,}/i.test(rawInputSlug)
+          ? normalizeSlugBasic(rawInputSlug) || generateShortLpSlug(lp.name || lp.title || "lp", { existingSlugs })
+          : generateShortLpSlug(lp.name || lp.title || "lp", { existingSlugs });
+
       const item: LandingPage = {
         name: lp.name || lp.title || "Nova Landing Page",
         title: lp.title || lp.name || "Nova Landing Page",
@@ -3139,6 +3247,7 @@ export function useData() {
         conv: lp.conv !== undefined ? Number(lp.conv) : 0,
         type: lp.type || "COMET CRO",
         ...lp,
+        slug: resolvedSlug,
         createdAt: lp.createdAt || lp.created_at || nowIso,
         created_at: lp.created_at || lp.createdAt || nowIso,
         updatedAt: nowIso,
@@ -3154,6 +3263,7 @@ export function useData() {
         item.config.client_id = generatedId;
         item.config.id = generatedId;
         item.config.originalId = generatedId;
+        item.config.slug = resolvedSlug;
         item.config.heroModel = heroModel;
       }
 
@@ -3894,8 +4004,9 @@ export function useData() {
         note: note || ""
       };
 
-      const updatedLeadFields: Partial<Lead> = {
-        pipelineId: targetPipelineId,
+      const updatedLeadFields: Partial<Lead> & Record<string, any> = {
+        pipelineId: destPipe.id,
+        pipeline_id: destPipe.id,
         stage: targetStage,
         owner: newOwner,
         previousPipelineId: sourcePipe.id,
@@ -3904,6 +4015,21 @@ export function useData() {
         dataMovimentacao: nowIso,
         dataTransferencia: nowIso,
         activities: [transferActivity, ...(targetLead.activities || [])]
+      };
+
+      const normEmailTransfer = targetLead.email?.trim().toLowerCase() || "";
+      const normPhoneTransfer = targetLead.whatsapp?.replace(/\D/g, "") || "";
+      const matchesTransferRow = (row: any) => {
+        if (!row) return false;
+        if (row.id === leadId) return true;
+        const rEmail = String(row.email || row.Email || "").trim().toLowerCase();
+        if (normEmailTransfer && normEmailTransfer.includes("@") && rEmail && rEmail === normEmailTransfer) return true;
+        const rPhone = String(row.whatsapp || row.WhatsApp || "").replace(/\D/g, "");
+        if (normPhoneTransfer.length >= 8 && rPhone.length >= 8 && rPhone === normPhoneTransfer) {
+          if (normEmailTransfer && rEmail && normEmailTransfer !== rEmail) return false;
+          return true;
+        }
+        return false;
       };
 
       queryClient.setQueryData(['leads'], (old: any) => {
@@ -3917,7 +4043,23 @@ export function useData() {
       });
 
       cloudStore.mutate((draft) => {
-        draft.leads = (draft.leads || []).map((l: any) => l.id === leadId ? { ...l, ...updatedLeadFields } : l);
+        const currentLeads = Array.isArray(draft.leads) ? draft.leads : [];
+        let updatedAny = false;
+        draft.leads = currentLeads.map((l: any) => {
+          if (matchesTransferRow(l)) {
+            updatedAny = true;
+            return { ...l, ...updatedLeadFields };
+          }
+          return l;
+        });
+        if (!updatedAny) {
+          draft.leads = [{ ...targetLead, ...updatedLeadFields, id: leadId }, ...draft.leads];
+        }
+        if (Array.isArray(draft.leads_landing_pages)) {
+          draft.leads_landing_pages = draft.leads_landing_pages.map((l: any) =>
+            matchesTransferRow(l) ? { ...l, ...updatedLeadFields } : l
+          );
+        }
         draft.historico_pipeline = [histEntry, ...(draft.historico_pipeline || [])].slice(0, 1000);
       }, { immediate: true });
 
@@ -3989,16 +4131,33 @@ export function useData() {
         note: customNote
       };
 
-      const updatedLeadFields = {
+      const updatedLeadFields: Partial<Lead> & Record<string, any> = {
         pipelineId: destPipe.id,
+        pipeline_id: destPipe.id,
         stage: targetStage,
         owner: finalOwner,
+        status: targetLead.status || "Ativo",
         previousPipelineId: sourcePipe.id,
         previousStage: prevStage,
         previousOwner: prevOwner,
         dataMovimentacao: nowIso,
         dataTransferencia: nowIso,
         activities: [transferActivity, ...(targetLead.activities || [])]
+      };
+
+      const normEmailClaim = targetLead.email?.trim().toLowerCase() || "";
+      const normPhoneClaim = targetLead.whatsapp?.replace(/\D/g, "") || "";
+      const matchesClaimRow = (row: any) => {
+        if (!row) return false;
+        if (row.id === leadId) return true;
+        const rEmail = String(row.email || row.Email || "").trim().toLowerCase();
+        if (normEmailClaim && normEmailClaim.includes("@") && rEmail && rEmail === normEmailClaim) return true;
+        const rPhone = String(row.whatsapp || row.WhatsApp || "").replace(/\D/g, "");
+        if (normPhoneClaim.length >= 8 && rPhone.length >= 8 && rPhone === normPhoneClaim) {
+          if (normEmailClaim && rEmail && normEmailClaim !== rEmail) return false;
+          return true;
+        }
+        return false;
       };
 
       queryClient.setQueryData(['leads'], (old: any) => {
@@ -4012,7 +4171,23 @@ export function useData() {
       });
 
       cloudStore.mutate((draft) => {
-        draft.leads = (draft.leads || []).map((l: any) => l.id === leadId ? { ...l, ...updatedLeadFields } : l);
+        const currentLeads = Array.isArray(draft.leads) ? draft.leads : [];
+        let updatedAny = false;
+        draft.leads = currentLeads.map((l: any) => {
+          if (matchesClaimRow(l)) {
+            updatedAny = true;
+            return { ...l, ...updatedLeadFields };
+          }
+          return l;
+        });
+        if (!updatedAny) {
+          draft.leads = [{ ...targetLead, ...updatedLeadFields, id: leadId }, ...draft.leads];
+        }
+        if (Array.isArray(draft.leads_landing_pages)) {
+          draft.leads_landing_pages = draft.leads_landing_pages.map((l: any) =>
+            matchesClaimRow(l) ? { ...l, ...updatedLeadFields } : l
+          );
+        }
         draft.historico_pipeline = [histEntry, ...(draft.historico_pipeline || [])].slice(0, 1000);
       }, { immediate: true });
 

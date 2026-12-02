@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { LandingPage } from "../types/landingPage";
 import { saveLandingPageToStorage, syncPageWithServerPreview } from "../utils/storage";
 import { cloudStore } from "@/services/cloudStorageService";
+import { buildShortLpUrl, getLpPublicSlug } from "@/lib/lp-short-links";
 import {
   X,
   ExternalLink,
@@ -33,6 +34,8 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [notificationMsg, setNotificationMsg] = useState<string | null>(null);
+  const [qrMode, setQrMode] = useState<"public" | "preview">("public");
+  const [selectedChannel, setSelectedChannel] = useState<string>("");
 
   // Construct origin and preview token URL
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
@@ -45,7 +48,12 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
   const activeHeroModel = page.hero?.model || page.heroModel || "split_image";
   
   const previewUrl = `${origin}/preview?pageId=${page.id}&token=${tokenToUse}&v=${versionParam}`;
-  const publicUrl = `${origin}/lp/${page.slug || page.id}`;
+  const publicUrl = buildShortLpUrl({
+    origin,
+    slugOrId: getLpPublicSlug(page),
+    source: selectedChannel || undefined,
+  });
+  const qrTargetUrl = qrMode === "public" ? publicUrl : previewUrl;
   const [copiedPublic, setCopiedPublic] = useState(false);
 
   // Persist latest page state to server preview & Sheets once when opening or when LP/version/model changes
@@ -64,8 +72,8 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
 
   // Generate QR Code dynamically
   useEffect(() => {
-    if (isOpen && previewUrl) {
-      QRCode.toDataURL(previewUrl, {
+    if (isOpen && qrTargetUrl) {
+      QRCode.toDataURL(qrTargetUrl, {
         width: 320,
         margin: 1.5,
         color: {
@@ -76,7 +84,7 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
         .then((url) => setQrDataUrl(url))
         .catch((err) => console.error("Error generating QR code:", err));
     }
-  }, [isOpen, previewUrl]);
+  }, [isOpen, qrTargetUrl]);
 
   if (!isOpen) return null;
 
@@ -231,16 +239,26 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
 
           {/* Official Public URL Box (Ready for Instagram, Facebook, Ads) */}
           <div className="p-5 rounded-2xl bg-emerald-950/20 border border-emerald-500/30 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <Globe className="w-4 h-4 text-emerald-400" />
                 <span className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                  Link Público Oficial (Instagram, Facebook & Tráfego Pago)
+                  Link Curto Público (Instagram, Facebook, WhatsApp)
                 </span>
               </div>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                Público / Produção
-              </span>
+              <select
+                value={selectedChannel}
+                onChange={(e) => setSelectedChannel(e.target.value)}
+                className="text-[11px] bg-zinc-900 border border-emerald-500/40 text-emerald-200 rounded-lg px-2 py-1 outline-none cursor-pointer"
+                title="Escolha um canal para incluir o sufixo curto na URL e QR Code"
+              >
+                <option value="">Link direto da LP</option>
+                <option value="instagram">Instagram (-instagram)</option>
+                <option value="facebook">Facebook (-facebook)</option>
+                <option value="whatsapp">WhatsApp (-whatsapp)</option>
+                <option value="google-ads">Google Ads (-google-ads)</option>
+                <option value="direto">Direto (-direto)</option>
+              </select>
             </div>
 
             <div className="flex items-center gap-2 bg-zinc-950 border border-zinc-800 rounded-xl p-2 font-mono text-xs text-zinc-300 overflow-x-auto">
@@ -250,7 +268,7 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
                 onClick={() => {
                   navigator.clipboard.writeText(publicUrl);
                   setCopiedPublic(true);
-                  showToast("Link Público copiado com sucesso!");
+                  showToast("Link Curto copiado com sucesso!");
                   setTimeout(() => setCopiedPublic(false), 2500);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-sans text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer flex-shrink-0"
@@ -277,16 +295,38 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Left: QR Code */}
             <div className="p-4 rounded-2xl bg-zinc-900/60 border border-zinc-800 flex flex-col items-center text-center space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-zinc-200">
-                <QrCode className="w-4 h-4 text-purple-400" />
-                <span>Escanear no Smartphone</span>
+              <div className="flex items-center justify-between w-full gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-zinc-200">
+                  <QrCode className="w-4 h-4 text-emerald-400" />
+                  <span>QR Code</span>
+                </div>
+                <div className="inline-flex rounded-lg bg-zinc-950 p-0.5 border border-zinc-800 text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setQrMode("public")}
+                    className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                      qrMode === "public" ? "bg-emerald-600 text-white" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Link Curto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrMode("preview")}
+                    className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                      qrMode === "preview" ? "bg-purple-600 text-white" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Teste
+                  </button>
+                </div>
               </div>
 
               <div className="p-2.5 rounded-2xl bg-white shadow-xl">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
-                    alt="QR Code Preview"
+                    alt="QR Code"
                     className="w-40 h-40 object-contain rounded-lg"
                   />
                 ) : (
@@ -296,8 +336,8 @@ export const NetworkPreviewModal: React.FC<NetworkPreviewModalProps> = ({
                 )}
               </div>
 
-              <p className="text-[11px] text-zinc-400 leading-tight">
-                Aponte a câmera do seu celular para abrir e testar a versão mais recente em tempo real.
+              <p className="text-[11px] text-zinc-400 leading-tight truncate max-w-full font-mono">
+                {qrMode === "public" ? publicUrl.replace(/^https?:\/\//, "") : "Preview Teste"}
               </p>
             </div>
 

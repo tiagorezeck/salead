@@ -2,6 +2,7 @@ import { LandingPage } from "../types/landingPage";
 import { PRESET_TEMPLATES } from "../data/templates";
 import { uid } from "@/lib/lp-store";
 import { createDefaultPhotoGridSection } from "../data/defaultPhotoGrid";
+import { generateShortLpSlug } from "@/lib/lp-short-links";
 
 function parseMultiColumnConfigJsonAdapter(rawLP: any): any {
   const col1 = rawLP["Config JSON"] ?? rawLP.configJson ?? rawLP.config;
@@ -20,212 +21,310 @@ function parseMultiColumnConfigJsonAdapter(rawLP: any): any {
   return {};
 }
 
-export function ensureCometLP(rawLP: any): LandingPage {
-  if (!rawLP) return PRESET_TEMPLATES[0];
-
-  // 1. Unpack nested config (including multi-column Config JSON from Sheets) if stringified or object
-  const unpackedConfig: any = parseMultiColumnConfigJsonAdapter(rawLP);
-
-  // 1b. Unpack nested content if stringified or object
-  let unpackedContent: any = {};
-  if (rawLP.content) {
-    if (typeof rawLP.content === "object" && rawLP.content !== null) {
-      unpackedContent = rawLP.content;
-    } else if (typeof rawLP.content === "string") {
-      try { unpackedContent = JSON.parse(rawLP.content); } catch {}
+function asPlainObject(val: any): Record<string, any> {
+  if (!val) return {};
+  if (typeof val === "object" && !Array.isArray(val)) return val;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      } catch {}
     }
   }
+  return {};
+}
 
-  // Find matching preset template base only if rawLP actually matches a preset
-  const templateId = rawLP.templateId || unpackedConfig.templateId || rawLP.template;
-  const matchedPreset = PRESET_TEMPLATES.find(
-    (t) => t.id === rawLP.id || t.id === templateId || (rawLP.slug && t.slug === rawLP.slug)
-  );
-  const base = matchedPreset || PRESET_TEMPLATES[0];
-  const isUserCustomLP = !matchedPreset;
+export function ensureCometLP(rawLP: any): LandingPage {
+  if (!rawLP || typeof rawLP !== "object") return PRESET_TEMPLATES[0];
 
-  // Merge sources prioritizing rawLP properties, unpackedConfig and unpackedContent
-  const source = {
-    ...unpackedContent,
-    ...unpackedConfig,
-    ...rawLP,
-  };
+  try {
+    // 1. Unpack nested config (including multi-column Config JSON from Sheets) if stringified or object
+    const unpackedConfig: any = asPlainObject(parseMultiColumnConfigJsonAdapter(rawLP));
 
-  const photoGrid = source.photoGrid || unpackedConfig.photoGrid || createDefaultPhotoGridSection(6);
-  const visibility = {
-    ...base.visibility,
-    ...(unpackedContent.visibility || {}),
-    ...(unpackedConfig.visibility || {}),
-    ...(source.visibility || {}),
-    photoGrid: source.visibility?.photoGrid !== undefined ? source.visibility.photoGrid : true,
-  };
+    // 1b. Unpack nested content if stringified or object
+    const unpackedContent: any = asPlainObject(rawLP.content);
 
-  const currentOrder: string[] = Array.isArray(source.sectionOrder) && source.sectionOrder.length > 0
-    ? source.sectionOrder
-    : (Array.isArray(unpackedConfig.sectionOrder) && unpackedConfig.sectionOrder.length > 0 ? unpackedConfig.sectionOrder : base.sectionOrder);
-  const sectionOrder = currentOrder.includes("photoGrid")
-    ? currentOrder
-    : [...currentOrder.filter((s: string) => s !== "photoGrid"), "photoGrid"];
+    // Find matching preset template base only if rawLP actually matches a preset
+    const templateId = rawLP.templateId || unpackedConfig.templateId || rawLP.template;
+    const matchedPreset = PRESET_TEMPLATES.find(
+      (t) => t.id === rawLP.id || t.id === templateId || (rawLP.slug && t.slug === rawLP.slug)
+    );
+    const base = matchedPreset || PRESET_TEMPLATES[0];
+    const isUserCustomLP = !matchedPreset;
 
-  // Ensure hero model is NEVER lost or overridden by stale nested config
-  const heroModel = (
-    rawLP.hero?.model ||
-    rawLP.heroModel ||
-    rawLP.hero_model ||
-    rawLP.model ||
-    source.heroModel ||
-    source.hero?.model ||
-    source.hero_model ||
-    source.model ||
-    unpackedConfig?.heroModel ||
-    unpackedConfig?.hero?.model ||
-    unpackedContent?.heroModel ||
-    unpackedContent?.hero?.model ||
-    base.hero.model ||
-    "split_image"
-  );
+    // Merge sources prioritizing rawLP properties, unpackedConfig and unpackedContent
+    const source: any = {
+      ...unpackedContent,
+      ...unpackedConfig,
+      ...rawLP,
+    };
 
-  const rawHero = (source.hero && typeof source.hero === "object" && Object.keys(source.hero).length > 0)
-    ? source.hero
-    : (unpackedConfig.hero || unpackedContent.hero || {});
+    const photoGridObj = asPlainObject(source.photoGrid);
+    const unpackedPhotoGrid = asPlainObject(unpackedConfig.photoGrid);
+    const photoGrid =
+      Object.keys(photoGridObj).length > 0
+        ? photoGridObj
+        : Object.keys(unpackedPhotoGrid).length > 0
+          ? unpackedPhotoGrid
+          : createDefaultPhotoGridSection(6);
 
-  const resolvedPageTitle = source.title || source.name || "Landing Page";
-  const defaultBrandWord = resolvedPageTitle
-    .replace(/[^a-zA-Z0-9À-ÿ\s]/g, " ")
-    .trim()
-    .split(/\s+/)[0]
-    ?.toUpperCase() || "COMET";
+    const srcVis = asPlainObject(source.visibility);
+    const visibility = {
+      ...base.visibility,
+      ...asPlainObject(unpackedContent.visibility),
+      ...asPlainObject(unpackedConfig.visibility),
+      ...srcVis,
+      photoGrid: srcVis.photoGrid !== undefined ? srcVis.photoGrid : true,
+    };
 
-  const resolvedMediaType: "image" | "video" =
-    rawHero.mediaType ||
-    source.mediaType ||
-    (heroModel === "split_video" ? "video" : isUserCustomLP ? "image" : base.hero.mediaType);
+    const currentOrder: string[] =
+      Array.isArray(source.sectionOrder) && source.sectionOrder.length > 0
+        ? source.sectionOrder.filter((s: any) => typeof s === "string")
+        : Array.isArray(unpackedConfig.sectionOrder) && unpackedConfig.sectionOrder.length > 0
+          ? unpackedConfig.sectionOrder.filter((s: any) => typeof s === "string")
+          : base.sectionOrder;
+    const sectionOrder = currentOrder.includes("photoGrid")
+      ? currentOrder
+      : [...currentOrder.filter((s: string) => s !== "photoGrid"), "photoGrid"];
 
-  const neutralHeroImage =
-    "https://images.unsplash.com/photo-1557804506-669a67965ba0?auto=format&fit=crop&w=1200&q=80";
+    const rawHeroObj = asPlainObject(rawLP.hero);
+    const sourceHeroObj = asPlainObject(source.hero);
+    const unpackedConfigHeroObj = asPlainObject(unpackedConfig.hero);
+    const unpackedContentHeroObj = asPlainObject(unpackedContent.hero);
 
-  const heroBase = isUserCustomLP
-    ? {
-        ...base.hero,
-        badgeText: source.niche ? `⚡ ${source.niche}` : "⚡ Oferta Exclusiva",
-        headline: resolvedPageTitle,
-        subheadline: source.targetAudience
-          ? `Solução desenhada para ${source.targetAudience}.`
-          : "Apresente sua proposta de valor com alta conversão e clareza.",
-        ctaText: "QUERO SABER MAIS AGORA",
-        ctaSubtext: "",
-        mediaType: resolvedMediaType,
-        videoUrl: "",
-        videoThumbnail: neutralHeroImage,
-        imageUrl: neutralHeroImage,
-      }
-    : base.hero;
+    // Ensure hero model is NEVER lost or overridden by stale nested config
+    const heroModel =
+      rawHeroObj.model ||
+      rawLP.heroModel ||
+      rawLP.hero_model ||
+      rawLP.model ||
+      source.heroModel ||
+      sourceHeroObj.model ||
+      source.hero_model ||
+      source.model ||
+      unpackedConfig.heroModel ||
+      unpackedConfigHeroObj.model ||
+      unpackedContent.heroModel ||
+      unpackedContentHeroObj.model ||
+      base.hero.model ||
+      "split_image";
 
-  const mergedSlideshowImages =
-    Array.isArray(rawHero.slideshowImages) && rawHero.slideshowImages.length > 0
-      ? rawHero.slideshowImages
-      : Array.isArray(source.slideshowImages) && source.slideshowImages.length > 0
-        ? source.slideshowImages
-        : Array.isArray(unpackedConfig.hero?.slideshowImages) && unpackedConfig.hero.slideshowImages.length > 0
-          ? unpackedConfig.hero.slideshowImages
-          : base.hero.slideshowImages;
+    const rawHero =
+      Object.keys(sourceHeroObj).length > 0
+        ? sourceHeroObj
+        : Object.keys(unpackedConfigHeroObj).length > 0
+          ? unpackedConfigHeroObj
+          : unpackedContentHeroObj;
 
-  const resolvedVideoUrl =
-    rawHero.videoUrl !== undefined
-      ? rawHero.videoUrl
-      : source.videoUrl !== undefined
-        ? source.videoUrl
-        : heroBase.videoUrl;
+    const resolvedPageTitle = String(source.title || source.name || "Landing Page");
+    const defaultBrandWord =
+      resolvedPageTitle
+        .replace(/[^a-zA-Z0-9À-ÿ\s]/g, " ")
+        .trim()
+        .split(/\s+/)[0]
+        ?.toUpperCase() || "COMET";
 
-  const hero = {
-    ...heroBase,
-    ...rawHero,
-    model: heroModel,
-    mediaType: resolvedMediaType,
-    headline: rawHero.headline || source.headline || rawLP.headline || heroBase.headline,
-    subheadline: rawHero.subheadline || source.subheadline || rawLP.subheadline || heroBase.subheadline,
-    ctaText: rawHero.ctaText || source.ctaText || rawLP.ctaText || heroBase.ctaText,
-    ctaSubtext: rawHero.ctaSubtext !== undefined ? rawHero.ctaSubtext : (source.ctaSubtext !== undefined ? source.ctaSubtext : heroBase.ctaSubtext),
-    imageUrl: rawHero.imageUrl || source.imageUrl || rawLP.imageUrl || heroBase.imageUrl,
-    videoUrl: isUserCustomLP && resolvedVideoUrl?.includes("dQw4w9WgXcQ") ? "" : resolvedVideoUrl,
-    videoThumbnail: rawHero.videoThumbnail || source.videoThumbnail || rawLP.videoThumbnail || rawHero.imageUrl || heroBase.videoThumbnail,
-    b2bMetrics: rawHero.b2bMetrics || source.b2bMetrics || base.hero.b2bMetrics,
-    socialProofAvatars: rawHero.socialProofAvatars || source.socialProofAvatars || base.hero.socialProofAvatars,
-    ...(mergedSlideshowImages ? { slideshowImages: mergedSlideshowImages } : {}),
-  };
+    const resolvedMediaType: "image" | "video" =
+      rawHero.mediaType ||
+      source.mediaType ||
+      (heroModel === "split_video" ? "video" : isUserCustomLP ? "image" : base.hero.mediaType);
 
-  const tUpdatedAt = new Date(source.updatedAt || 0).getTime() || 0;
-  const tUpdatedSnake = new Date(source.updated_at || 0).getTime() || 0;
-  const resolvedUpdatedAt =
-    tUpdatedAt >= tUpdatedSnake
-      ? (source.updatedAt || source.updated_at || new Date().toISOString())
-      : (source.updated_at || source.updatedAt || new Date().toISOString());
+    const neutralHeroImage =
+      "https://images.unsplash.com/photo-1557804506-669a67965ba0?auto=format&fit=crop&w=1200&q=80";
 
-  const candidateTheme = typeof source.theme === "object" ? source.theme?.mode : source.theme;
-  const resolvedTheme: LandingPage["theme"] =
-    candidateTheme === "light" || candidateTheme === "dark" || candidateTheme === "midnight" || candidateTheme === "hybrid"
-      ? candidateTheme
-      : isUserCustomLP
-        ? "dark"
-        : (base.theme || "light");
+    const heroBase = isUserCustomLP
+      ? {
+          ...base.hero,
+          badgeText: source.niche ? `⚡ ${String(source.niche)}` : "⚡ Oferta Exclusiva",
+          headline: resolvedPageTitle,
+          subheadline: source.targetAudience
+            ? `Solução desenhada para ${String(source.targetAudience)}.`
+            : "Apresente sua proposta de valor com alta conversão e clareza.",
+          ctaText: "QUERO SABER MAIS AGORA",
+          ctaSubtext: "",
+          mediaType: resolvedMediaType,
+          videoUrl: "",
+          videoThumbnail: neutralHeroImage,
+          imageUrl: neutralHeroImage,
+        }
+      : base.hero;
 
-  const resolvedHeaderNavBase = isUserCustomLP
-    ? { ...base.headerNav, logoText: defaultBrandWord }
-    : base.headerNav;
+    const mergedSlideshowImages =
+      Array.isArray(rawHero.slideshowImages) && rawHero.slideshowImages.length > 0
+        ? rawHero.slideshowImages
+        : Array.isArray(source.slideshowImages) && source.slideshowImages.length > 0
+          ? source.slideshowImages
+          : Array.isArray(unpackedConfigHeroObj.slideshowImages) && unpackedConfigHeroObj.slideshowImages.length > 0
+            ? unpackedConfigHeroObj.slideshowImages
+            : base.hero.slideshowImages;
 
-  const resolvedSlug =
-    source.slug ||
-    (source.name
-      ? String(source.name)
-          .toLowerCase()
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-+|-+$/g, "")
-      : `lp-${source.id || uid()}`);
+    const rawResolvedVideoUrl =
+      rawHero.videoUrl !== undefined
+        ? rawHero.videoUrl
+        : source.videoUrl !== undefined
+          ? source.videoUrl
+          : heroBase.videoUrl;
+    const resolvedVideoUrl = typeof rawResolvedVideoUrl === "string" ? rawResolvedVideoUrl : "";
 
-  const resolvedSocialProof = isUserCustomLP
-    ? {
-        ...base.socialProof,
-        marqueeTitle: `${defaultBrandWord} • RESULTADOS COMPROVADOS`,
-      }
-    : base.socialProof;
+    const hero = {
+      ...heroBase,
+      ...rawHero,
+      model: heroModel,
+      mediaType: resolvedMediaType,
+      headline: rawHero.headline || source.headline || rawLP.headline || heroBase.headline,
+      subheadline: rawHero.subheadline || source.subheadline || rawLP.subheadline || heroBase.subheadline,
+      ctaText: rawHero.ctaText || source.ctaText || rawLP.ctaText || heroBase.ctaText,
+      ctaSubtext:
+        rawHero.ctaSubtext !== undefined
+          ? rawHero.ctaSubtext
+          : source.ctaSubtext !== undefined
+            ? source.ctaSubtext
+            : heroBase.ctaSubtext,
+      imageUrl: rawHero.imageUrl || source.imageUrl || rawLP.imageUrl || heroBase.imageUrl,
+      videoUrl: isUserCustomLP && resolvedVideoUrl.includes("dQw4w9WgXcQ") ? "" : resolvedVideoUrl,
+      videoThumbnail:
+        rawHero.videoThumbnail || source.videoThumbnail || rawLP.videoThumbnail || rawHero.imageUrl || heroBase.videoThumbnail,
+      b2bMetrics: Array.isArray(rawHero.b2bMetrics)
+        ? rawHero.b2bMetrics
+        : Array.isArray(source.b2bMetrics)
+          ? source.b2bMetrics
+          : base.hero.b2bMetrics,
+      socialProofAvatars: Array.isArray(rawHero.socialProofAvatars)
+        ? rawHero.socialProofAvatars
+        : Array.isArray(source.socialProofAvatars)
+          ? source.socialProofAvatars
+          : base.hero.socialProofAvatars,
+      ...(mergedSlideshowImages ? { slideshowImages: mergedSlideshowImages } : {}),
+    };
 
-  return {
-    ...base,
-    ...source,
-    id: source.id || `lp_${uid()}`,
-    title: resolvedPageTitle,
-    name: source.name || resolvedPageTitle,
-    slug: resolvedSlug,
-    surveyId: source.surveyId || source.survey_id || unpackedConfig.surveyId || undefined,
-    agendaEventId: source.agendaEventId || source.agenda_event_id || unpackedConfig.agendaEventId || undefined,
-    agendaEventSlug: source.agendaEventSlug || source.agenda_event_slug || unpackedConfig.agendaEventSlug || undefined,
-    externalUrl: source.externalUrl || source.external_url || unpackedConfig.externalUrl || undefined,
-    accentColor: source.accentColor || (source.theme?.primary ? "orange" : isUserCustomLP ? "purple" : base.accentColor || "orange"),
-    accentShade: source.accentShade || base.accentShade || "600",
-    theme: resolvedTheme,
-    viewsCount: Number(source.visits ?? source.viewsCount ?? source.views_count ?? 0),
-    leadsCount: Number(source.leads ?? source.leads_count ?? source.leadsCount ?? 0),
-    status: source.status === "draft" || source.status === "Pausada" ? "draft" : "published",
-    createdAt: source.createdAt || source.created_at || new Date().toISOString(),
-    updatedAt: resolvedUpdatedAt,
-    updated_at: resolvedUpdatedAt,
-    heroModel,
-    hero_model: heroModel,
-    hero,
-    socialProof: source.socialProof ? { ...resolvedSocialProof, ...source.socialProof } : (unpackedConfig.socialProof ? { ...resolvedSocialProof, ...unpackedConfig.socialProof } : resolvedSocialProof),
-    quiz: source.quiz ? { ...base.quiz, ...source.quiz } : (unpackedConfig.quiz ? { ...base.quiz, ...unpackedConfig.quiz } : base.quiz),
-    bentoGrid: source.bentoGrid ? { ...base.bentoGrid, ...source.bentoGrid } : (unpackedConfig.bentoGrid ? { ...base.bentoGrid, ...unpackedConfig.bentoGrid } : base.bentoGrid),
-    testimonials: source.testimonials ? { ...base.testimonials, ...source.testimonials } : (unpackedConfig.testimonials ? { ...base.testimonials, ...unpackedConfig.testimonials } : base.testimonials),
-    formSection: source.formSection ? { ...base.formSection, ...source.formSection } : (unpackedConfig.formSection ? { ...base.formSection, ...unpackedConfig.formSection } : base.formSection),
-    faq: Array.isArray(source.faq) ? source.faq : (Array.isArray(unpackedConfig.faq) ? unpackedConfig.faq : base.faq),
-    headerNav: source.headerNav ? { ...resolvedHeaderNavBase, ...source.headerNav } : (unpackedConfig.headerNav ? { ...resolvedHeaderNavBase, ...unpackedConfig.headerNav } : resolvedHeaderNavBase),
-    footer: source.footer ? { ...base.footer, ...source.footer } : (unpackedConfig.footer ? { ...base.footer, ...unpackedConfig.footer } : base.footer),
-    photoGrid,
-    visibility,
-    sectionOrder: sectionOrder as any,
-  };
+    const tUpdatedAt = new Date(source.updatedAt || 0).getTime() || 0;
+    const tUpdatedSnake = new Date(source.updated_at || 0).getTime() || 0;
+    const resolvedUpdatedAt =
+      tUpdatedAt >= tUpdatedSnake
+        ? source.updatedAt || source.updated_at || new Date().toISOString()
+        : source.updated_at || source.updatedAt || new Date().toISOString();
+
+    const candidateTheme =
+      source.theme && typeof source.theme === "object" ? source.theme?.mode : source.theme;
+    const resolvedTheme: LandingPage["theme"] =
+      candidateTheme === "light" || candidateTheme === "dark" || candidateTheme === "midnight" || candidateTheme === "hybrid"
+        ? candidateTheme
+        : isUserCustomLP
+          ? "dark"
+          : base.theme || "light";
+
+    const resolvedHeaderNavBase = isUserCustomLP
+      ? { ...base.headerNav, logoText: defaultBrandWord }
+      : base.headerNav;
+
+    const resolvedSlug =
+      source.slug ||
+      generateShortLpSlug(String(source.name || source.title || ""));
+
+    const resolvedSocialProof = isUserCustomLP
+      ? {
+          ...base.socialProof,
+          marqueeTitle: `${defaultBrandWord} • RESULTADOS COMPROVADOS`,
+        }
+      : base.socialProof;
+
+    const srcSocialProof = asPlainObject(source.socialProof);
+    const cfgSocialProof = asPlainObject(unpackedConfig.socialProof);
+    const srcQuiz = asPlainObject(source.quiz);
+    const cfgQuiz = asPlainObject(unpackedConfig.quiz);
+    const srcBento = asPlainObject(source.bentoGrid);
+    const cfgBento = asPlainObject(unpackedConfig.bentoGrid);
+    const srcTestimonials = asPlainObject(source.testimonials);
+    const cfgTestimonials = asPlainObject(unpackedConfig.testimonials);
+    const srcForm = asPlainObject(source.formSection);
+    const cfgForm = asPlainObject(unpackedConfig.formSection);
+    const srcHeaderNav = asPlainObject(source.headerNav);
+    const cfgHeaderNav = asPlainObject(unpackedConfig.headerNav);
+    const srcFooter = asPlainObject(source.footer);
+    const cfgFooter = asPlainObject(unpackedConfig.footer);
+
+    return {
+      ...base,
+      ...source,
+      id: String(source.id || `lp_${uid()}`),
+      title: resolvedPageTitle,
+      name: String(source.name || resolvedPageTitle),
+      slug: String(resolvedSlug),
+      surveyId: source.surveyId || source.survey_id || unpackedConfig.surveyId || undefined,
+      agendaEventId: source.agendaEventId || source.agenda_event_id || unpackedConfig.agendaEventId || undefined,
+      agendaEventSlug: source.agendaEventSlug || source.agenda_event_slug || unpackedConfig.agendaEventSlug || undefined,
+      externalUrl: source.externalUrl || source.external_url || unpackedConfig.externalUrl || undefined,
+      accentColor: source.accentColor || (source.theme?.primary ? "orange" : isUserCustomLP ? "purple" : base.accentColor || "orange"),
+      accentShade: source.accentShade || base.accentShade || "600",
+      theme: resolvedTheme,
+      viewsCount: Number(source.visits ?? source.viewsCount ?? source.views_count ?? 0) || 0,
+      leadsCount: Number(source.leads ?? source.leads_count ?? source.leadsCount ?? 0) || 0,
+      status: source.status === "draft" || source.status === "Pausada" ? "draft" : "published",
+      createdAt: source.createdAt || source.created_at || new Date().toISOString(),
+      updatedAt: resolvedUpdatedAt,
+      updated_at: resolvedUpdatedAt,
+      heroModel,
+      hero_model: heroModel,
+      hero,
+      socialProof:
+        Object.keys(srcSocialProof).length > 0
+          ? { ...resolvedSocialProof, ...srcSocialProof }
+          : Object.keys(cfgSocialProof).length > 0
+            ? { ...resolvedSocialProof, ...cfgSocialProof }
+            : resolvedSocialProof,
+      quiz:
+        Object.keys(srcQuiz).length > 0
+          ? { ...base.quiz, ...srcQuiz }
+          : Object.keys(cfgQuiz).length > 0
+            ? { ...base.quiz, ...cfgQuiz }
+            : base.quiz,
+      bentoGrid:
+        Object.keys(srcBento).length > 0
+          ? { ...base.bentoGrid, ...srcBento }
+          : Object.keys(cfgBento).length > 0
+            ? { ...base.bentoGrid, ...cfgBento }
+            : base.bentoGrid,
+      testimonials:
+        Object.keys(srcTestimonials).length > 0
+          ? { ...base.testimonials, ...srcTestimonials }
+          : Object.keys(cfgTestimonials).length > 0
+            ? { ...base.testimonials, ...cfgTestimonials }
+            : base.testimonials,
+      formSection:
+        Object.keys(srcForm).length > 0
+          ? { ...base.formSection, ...srcForm }
+          : Object.keys(cfgForm).length > 0
+            ? { ...base.formSection, ...cfgForm }
+            : base.formSection,
+      faq: Array.isArray(source.faq) ? source.faq : Array.isArray(unpackedConfig.faq) ? unpackedConfig.faq : base.faq,
+      headerNav:
+        Object.keys(srcHeaderNav).length > 0
+          ? { ...resolvedHeaderNavBase, ...srcHeaderNav }
+          : Object.keys(cfgHeaderNav).length > 0
+            ? { ...resolvedHeaderNavBase, ...cfgHeaderNav }
+            : resolvedHeaderNavBase,
+      footer:
+        Object.keys(srcFooter).length > 0
+          ? { ...base.footer, ...srcFooter }
+          : Object.keys(cfgFooter).length > 0
+            ? { ...base.footer, ...cfgFooter }
+            : base.footer,
+      photoGrid: photoGrid as any,
+      visibility,
+      sectionOrder: sectionOrder as any,
+    };
+  } catch (err) {
+    console.error("ensureCometLP recovery fallback:", err);
+    return {
+      ...PRESET_TEMPLATES[0],
+      id: String(rawLP?.id || `lp_${uid()}`),
+      title: String(rawLP?.title || rawLP?.name || PRESET_TEMPLATES[0].title),
+      name: String(rawLP?.name || rawLP?.title || PRESET_TEMPLATES[0].name),
+      slug: String(rawLP?.slug || PRESET_TEMPLATES[0].slug),
+    };
+  }
 }
 
 export function createBlankCometLP(title: string, companyName?: string): LandingPage {
@@ -236,7 +335,7 @@ export function createBlankCometLP(title: string, companyName?: string): Landing
     ...base,
     id: newId,
     title: title || "Nova Landing Page COMET",
-    slug: `lp-${Date.now()}`,
+    slug: generateShortLpSlug(title || "nova-lp"),
     niche: "Negócios & Serviços",
     cityOrRegion: "Brasil",
     targetAudience: "Público Geral",
