@@ -1,11 +1,17 @@
 import { type Lead, SLA_CONFIG, CLASSIFICATION_CONFIG } from "@/data/mock";
-import { MoreVertical, MessageCircle, Phone, Paperclip, Thermometer, Target, UserCheck, Zap, BookOpen, Ban, RefreshCw, CreditCard, Flame, Calendar as CalendarIcon, Video, Sparkles, Globe, ArrowRight, Layers } from "lucide-react";
+import { MoreVertical, MessageCircle, Phone, Paperclip, Thermometer, Target, UserCheck, Zap, BookOpen, Ban, RefreshCw, CreditCard, Flame, Calendar as CalendarIcon, Video, Sparkles, Globe, ArrowRight, Layers, Clock } from "lucide-react";
 import { formatCurrency, cn } from "@/lib/utils";
 import { Link } from "@tanstack/react-router";
 import { calculateLeadScore, calculateLeadTemperature, getScoreColor } from "@/lib/scoring";
 import { useData } from "@/hooks/use-data";
 import { getLeadMoment } from "@/lib/lead-status-utils";
 import { getMinClassificationBadge, calculateMinQualification } from "@/lib/min-qualification";
+import {
+  formatDateBR,
+  isBookingDayExpired,
+  normalizeIsoDate,
+  normalizeTimeHHMM,
+} from "@/lib/agenda-engine";
 
 interface KanbanCardProps {
   lead: Lead;
@@ -38,7 +44,7 @@ export function KanbanCard({
   onMoveStage,
   onTransfer
 }: KanbanCardProps) {
-  const { products, agendaBookings, agendaEvents } = useData();
+  const { products, agendaBookings, agendaEvents, agendaSchedules } = useData();
   const sla = SLA_CONFIG[lead.sla] || SLA_CONFIG.ok;
   const classification = CLASSIFICATION_CONFIG[lead.classification || "Lead"];
   
@@ -64,11 +70,52 @@ export function KanbanCard({
 
   const scheduledEvent = lead.metadata?.calendarEvent;
 
-  const matchedBooking = (agendaBookings || []).find(
-    (b) =>
-      b.id_lead === lead.id ||
-      (b.lead_email && lead.email && b.lead_email.toLowerCase() === lead.email.toLowerCase())
-  );
+  const matchedBooking = (() => {
+    if (!agendaBookings?.length) return undefined;
+    if (lead.metadata?.bookingId) {
+      const direct = agendaBookings.find((b) => b.id_agendamento === lead.metadata?.bookingId);
+      if (direct) return direct;
+    }
+    const candidates = agendaBookings.filter(
+      (b) =>
+        b.id_lead === lead.id ||
+        (b.lead_email && lead.email && b.lead_email.toLowerCase() === lead.email.toLowerCase()) ||
+        (b.lead_whatsapp && cleanPhone && b.lead_whatsapp.replace(/\D/g, "") === cleanPhone)
+    );
+    if (candidates.length === 0) return undefined;
+    return [...candidates].sort((a, b) => {
+      const cancA = a.status === "CANCELADO" ? 1 : 0;
+      const cancB = b.status === "CANCELADO" ? 1 : 0;
+      if (cancA !== cancB) return cancA - cancB;
+      return `${normalizeIsoDate(b.data_agendamento)} ${normalizeTimeHHMM(b.hora_inicio)}`.localeCompare(
+        `${normalizeIsoDate(a.data_agendamento)} ${normalizeTimeHHMM(a.hora_inicio)}`
+      );
+    })[0];
+  })();
+
+  const effectiveBookingStatus = matchedBooking
+    ? matchedBooking.status === "CONFIRMADO" &&
+      isBookingDayExpired(
+        { agendaEvents, agendaSchedules } as any,
+        matchedBooking.data_agendamento,
+        matchedBooking.id_evento,
+        matchedBooking.hora_fim || matchedBooking.hora_inicio
+      )
+      ? "NO_SHOW"
+      : matchedBooking.status
+    : undefined;
+
+  const bookingStatusBadge =
+    effectiveBookingStatus === "REALIZADO"
+      ? { label: "Realizado", cls: "bg-emerald-600 text-white border-emerald-600" }
+      : effectiveBookingStatus === "CANCELADO"
+      ? { label: "Cancelou", cls: "bg-red-600 text-white border-red-600" }
+      : effectiveBookingStatus === "NO_SHOW"
+      ? { label: "Não compareceu", cls: "bg-amber-400 text-amber-950 border-amber-500" }
+      : effectiveBookingStatus
+      ? { label: "Confirmado", cls: "bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 border-neutral-300 dark:border-neutral-700" }
+      : null;
+
   const matchedAgendaEvent = (agendaEvents || []).find(
     (ev) =>
       (lead.metadata?.eventId && ev.id_evento === lead.metadata.eventId) ||
@@ -157,8 +204,41 @@ export function KanbanCard({
         </div>
       </div>
 
-      {/* AGENDAMENTO GOOGLE CALENDAR BADGE */}
-      {scheduledEvent ? (
+      {/* FAIXA DE HORÁRIO DA AGENDA ATIVA OU GOOGLE CALENDAR */}
+      {matchedBooking ? (() => {
+        const agdDate = normalizeIsoDate(matchedBooking.data_agendamento) || matchedBooking.data_agendamento;
+        const agdStart = normalizeTimeHHMM(matchedBooking.hora_inicio) || matchedBooking.hora_inicio;
+        const agdEnd = normalizeTimeHHMM(matchedBooking.hora_fim) || matchedBooking.hora_fim;
+        return (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 px-2 py-1 rounded-lg bg-muted/60 border border-border text-[10px] font-mono">
+            <span className="font-semibold text-foreground tabular-nums">
+              {formatDateBR(agdDate)}
+            </span>
+            <span className="inline-flex items-center gap-1 font-bold text-orange-600 dark:text-orange-400 tabular-nums">
+              <Clock className="h-3 w-3 shrink-0" />
+              <span>
+                {agdStart || "Sem hora"}
+                {agdEnd && agdStart && agdEnd !== agdStart ? `–${agdEnd}` : ""}
+              </span>
+            </span>
+            {matchedBooking.tipo_atendimento === "ENCAIXE" && (
+              <span className="px-1 py-px rounded border text-[9px] font-sans font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700">
+                Encaixe
+              </span>
+            )}
+            {matchedBooking.tipo_atendimento === "AVULSO" && (
+              <span className="px-1 py-px rounded border text-[9px] font-sans font-bold bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border-purple-300 dark:border-purple-700">
+                Avulso
+              </span>
+            )}
+            {bookingStatusBadge && (
+              <span className={cn("px-1.5 py-px rounded border text-[9px] font-sans font-semibold", bookingStatusBadge.cls)}>
+                {bookingStatusBadge.label}
+              </span>
+            )}
+          </div>
+        );
+      })() : scheduledEvent ? (
         <div 
           onClick={(e) => { e.stopPropagation(); onSchedule?.(e); }}
           className="mt-2.5 p-1.5 rounded-lg bg-primary/10 border border-primary/30 flex items-center justify-between text-[9px] font-bold text-primary hover:bg-primary/20 transition-all cursor-pointer"

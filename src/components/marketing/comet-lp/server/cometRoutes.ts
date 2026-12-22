@@ -8,6 +8,7 @@ import { SURVEY_PRESETS } from "../../../../lib/survey-templates";
 import { GLOBAL_GAS_CONFIG, normalizeGasUrl } from "../../../../config/gasConfig";
 import { PRESET_TEMPLATES } from "../data/templates";
 import { parseShortLpToken } from "../../../../lib/lp-short-links";
+import { validateSafePublicHttpUrl } from "../../../../lib/server-ssrf";
 function isUUID(str?: string): boolean {
   if (!str) return false;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
@@ -474,19 +475,17 @@ function normalizeLpServer(raw: any): any {
 }
 
 function readStoredLandingPages(): any[] {
-  if (memoryLps && memoryLps.length > 0) {
+  if (Array.isArray(memoryLps)) {
     return memoryLps.filter((p) => !isCorruptedLeadRowAsLp(p));
   }
   try {
     ensureDataDir();
     const parsed = readJsonArrayWithFallback(LP_DATA_FILE);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       const cleaned = parsed.filter((p) => !isCorruptedLeadRowAsLp(p)).map(normalizeLpServer);
       memoryLps = cleaned;
       return memoryLps;
     }
-    memoryLps = [];
-    return memoryLps;
   } catch (e) {
     console.error("Failed to read stored landing pages:", e);
   }
@@ -500,56 +499,19 @@ function writeStoredLandingPages(pages: any[]) {
   scheduleBackgroundWrite(LP_DATA_FILE, cleaned);
 }
 
-const DEFAULT_SERVER_SURVEYS: any[] = SURVEY_PRESETS.map((p) => ({
-  id: p.id,
-  name: p.name,
-  type: (p.id.includes("min") || p.id.includes("qualificacao")) ? "individual" : "mass",
-  purpose: (p.id.includes("min") || p.id.includes("qualificacao")) ? "min" : "common",
-  status: "active",
-  createdAt: "2025-01-01T00:00:00.000Z",
-  updatedAt: "2025-01-01T00:00:00.000Z",
-  questions: p.questions || [],
-  settings: {
-    headline: p.name,
-    description: p.description,
-    buttonText: "Iniciar Diagnóstico",
-    thankYouMessage: "Obrigado por responder nosso diagnóstico!",
-    accentColor: p.accentColor || "#FF6B00",
-  },
-  reward: {
-    title: "Diagnóstico Completo",
-    type: "whatsapp",
-    value: "",
-  },
-  template: "Modern",
-  completions: 0,
-  visits: 0,
-  created_at: "2025-01-01T00:00:00.000Z",
-}));
-
 function readStoredSurveys(): any[] {
-  if (memorySurveys && memorySurveys.length > 0) return memorySurveys;
-  let surveysList: any[] = [];
+  if (Array.isArray(memorySurveys)) return memorySurveys;
   try {
     ensureDataDir();
     const parsed = readJsonArrayWithFallback(SURVEYS_DATA_FILE);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      surveysList = parsed;
+    if (Array.isArray(parsed)) {
+      memorySurveys = parsed;
+      return memorySurveys;
     }
   } catch (e) {
     console.error("Failed to read stored surveys:", e);
   }
-
-  const mergedMap = new Map<string, any>();
-  DEFAULT_SERVER_SURVEYS.forEach((s) => mergedMap.set(s.id, s));
-  surveysList.forEach((s) => {
-    if (s && s.id) {
-      const prev = mergedMap.get(s.id);
-      mergedMap.set(s.id, { ...(prev || {}), ...s });
-    }
-  });
-
-  memorySurveys = Array.from(mergedMap.values());
+  memorySurveys = [];
   return memorySurveys;
 }
 
@@ -601,8 +563,31 @@ export function getDriveWebAppUrlServer(): string {
 let cloudDbCache: { data: any; fetchedAt: number } | null = null;
 let cloudDbInflight: Promise<any | null> | null = null;
 
-function invalidateCloudDbCache() {
+export function invalidateCloudDbCache() {
   cloudDbCache = null;
+}
+
+export function clearAllServerDataCaches(): void {
+  try {
+    cloudDbCache = null;
+    cloudDbInflight = null;
+    memoryLps = [];
+    memoryLeads = [];
+    leadSubmissions = [];
+    memorySurveys = [];
+    memoryResponses = [];
+    previewPagesStore.clear();
+    publicLpSurveyCache.clear();
+    publicLpRevalidateInflight.clear();
+    publicLpColdInflight.clear();
+    lastSavedPreviewPage = null;
+    writeStoredLandingPages([]);
+    writeStoredLeads([]);
+    writeStoredSurveys([]);
+    writeStoredSurveyResponses([]);
+  } catch (err) {
+    console.warn("Aviso ao limpar caches do servidor:", err);
+  }
 }
 
 export async function fetchCloudDbFromGasServer(force = false): Promise<any | null> {
@@ -663,47 +648,172 @@ function collectExtraLpConfigsFromPayload(payload: any): any[] {
   return extras;
 }
 
-export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pagesCount: number } {
+export function removeLeadsFromServerDisk(
+  ids: string | string[],
+  email?: string,
+  whatsapp?: string
+): void {
+  try {
+    invalidateCloudDbCache();
+    const idArray = Array.isArray(ids) ? ids.map(String) : [String(ids)];
+    const idSet = new Set(idArray.filter(Boolean));
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanPhone = String(whatsapp || "").replace(/\D/g, "");
+
+    const currentLeads = readStoredLeads();
+    const filtered = currentLeads.filter((l: any) => {
+      if (!l) return false;
+      const lid = String(l.id || l["ID Lead"] || "");
+      const lemail = String(l.email || l["E-mail"] || l.Email || "").trim().toLowerCase();
+      const lphone = String(l.whatsapp || l.WhatsApp || "").replace(/\D/g, "");
+      if (lid && idSet.has(lid)) return false;
+      if (cleanEmail && lemail === cleanEmail) return false;
+      if (cleanPhone && cleanPhone.length >= 8 && lphone === cleanPhone) return false;
+      return true;
+    });
+    writeStoredLeads(filtered);
+    leadSubmissions = filtered;
+  } catch {}
+}
+
+export function removeLandingPagesFromServerDisk(
+  ids: string | string[],
+  slug?: string,
+  title?: string
+): void {
+  try {
+    invalidateCloudDbCache();
+    const idArray = Array.isArray(ids) ? ids.map(String) : [String(ids)];
+    const idSet = new Set(idArray.filter(Boolean));
+    const normSlug = String(slug || "").trim().toLowerCase();
+    const normTitle = String(title || "").trim().toLowerCase();
+
+    const current = readStoredLandingPages();
+    const removedPages: any[] = [];
+    const filtered = current.filter((p: any) => {
+      if (!p) return false;
+      const pId = String(p.id || "");
+      const pOrig = String(p.originalId || "");
+      const pSlug = String(p.slug || "").trim().toLowerCase();
+      const pTitle = String(p.title || p.name || "").trim().toLowerCase();
+      const pTok = String(p.previewToken || "");
+      const matches = Boolean(
+        (pId && idSet.has(pId)) ||
+        (pOrig && idSet.has(pOrig)) ||
+        (p.slug && idSet.has(String(p.slug))) ||
+        (pTok && idSet.has(pTok)) ||
+        (normSlug && pSlug === normSlug) ||
+        (normTitle && pTitle === normTitle)
+      );
+      if (matches) {
+        removedPages.push(p);
+        return false;
+      }
+      return true;
+    });
+    writeStoredLandingPages(filtered);
+
+    for (const i of idArray) {
+      previewPagesStore.delete(i);
+      previewPagesStore.delete(normalizeSlugServer(i));
+    }
+    if (normSlug) {
+      previewPagesStore.delete(String(slug || ""));
+      previewPagesStore.delete(normalizeSlugServer(String(slug || "")));
+    }
+    for (const rp of removedPages) {
+      if (rp?.id) previewPagesStore.delete(rp.id);
+      if (rp?.slug) {
+        previewPagesStore.delete(rp.slug);
+        previewPagesStore.delete(normalizeSlugServer(rp.slug));
+      }
+      if (rp?.previewToken) previewPagesStore.delete(rp.previewToken);
+    }
+    if (lastSavedPreviewPage) {
+      const lapId = String(lastSavedPreviewPage.id || "");
+      const lapSlug = String(lastSavedPreviewPage.slug || "").toLowerCase();
+      const lapTok = String(lastSavedPreviewPage.previewToken || "");
+      if (idSet.has(lapId) || idSet.has(lapTok) || (normSlug && lapSlug === normSlug)) {
+        lastSavedPreviewPage = null;
+      }
+    }
+  } catch {}
+}
+
+export function syncDriveDataToDisk(
+  driveData: any,
+  options: { replace?: boolean } = {}
+): { leadsCount: number; pagesCount: number } {
   if (!driveData || typeof driveData !== "object") return { leadsCount: 0, pagesCount: 0 };
 
   const rootPayload = driveData.data && typeof driveData.data === "object" && !Array.isArray(driveData.leads)
     ? driveData.data
     : driveData;
 
+  const replaceMode =
+    options.replace === true ||
+    rootPayload._replaceMode === true ||
+    rootPayload._authoritativeSync === true;
+
+  const hasLeadsField = Array.isArray(rootPayload.leads) || Array.isArray(rootPayload.leads_landing_pages);
   const rawLeads = Array.isArray(rootPayload.leads) ? rootPayload.leads : [];
   const rawLpLeads = Array.isArray(rootPayload.leads_landing_pages) ? rootPayload.leads_landing_pages : [];
+  const hasLpsField = Array.isArray(rootPayload.landingPages) || Array.isArray(rootPayload.landing_pages);
   const rawLps = Array.isArray(rootPayload.landingPages)
     ? rootPayload.landingPages
     : (Array.isArray(rootPayload.landing_pages) ? rootPayload.landing_pages : []);
 
-  if (Array.isArray(rootPayload.surveys) && rootPayload.surveys.length > 0) {
-    rootPayload.surveys.forEach((s: any) => {
-      if (s && s.id) publicLpSurveyCache.set(String(s.id), s);
-    });
+  if (rootPayload.systemResetZero === true && rawLeads.length === 0 && rawLpLeads.length === 0 && rawLps.length === 0) {
+    clearAllServerDataCaches();
+    return { leadsCount: 0, pagesCount: 0 };
+  }
+
+  if (Array.isArray(rootPayload.surveys) && (replaceMode || rootPayload.surveys.length > 0)) {
     try {
-      const currentSurveys = readStoredSurveys();
       const sMap = new Map<string, any>();
-      currentSurveys.forEach((s: any) => { if (s?.id) sMap.set(String(s.id), s); });
-      rootPayload.surveys.forEach((s: any) => { if (s?.id) sMap.set(String(s.id), { ...(sMap.get(String(s.id)) || {}), ...s }); });
+      if (replaceMode) {
+        publicLpSurveyCache.clear();
+      } else {
+        const currentSurveys = readStoredSurveys();
+        currentSurveys.forEach((s: any) => { if (s?.id) sMap.set(String(s.id), s); });
+      }
+      rootPayload.surveys.forEach((s: any) => {
+        if (s?.id) {
+          publicLpSurveyCache.set(String(s.id), s);
+          sMap.set(String(s.id), { ...(sMap.get(String(s.id)) || {}), ...s });
+        }
+      });
       writeStoredSurveys(Array.from(sMap.values()));
     } catch {}
   }
 
+  if (replaceMode && Array.isArray(rootPayload.surveyResponses)) {
+    try {
+      writeStoredSurveyResponses(rootPayload.surveyResponses);
+    } catch {}
+  }
+
   let updatedLeadsCount = 0;
-  if (rawLeads.length > 0 || rawLpLeads.length > 0) {
+  if (replaceMode ? hasLeadsField : (rawLeads.length > 0 || rawLpLeads.length > 0)) {
     const currentLeads = readStoredLeads();
-    const leadMap = new Map<string, any>();
-    
+    const existingLeadById = new Map<string, any>();
     currentLeads.forEach(l => {
-      if (l.id) leadMap.set(String(l.id), l);
+      if (l?.id) existingLeadById.set(String(l.id), l);
     });
+
+    const leadMap = new Map<string, any>();
+    if (!replaceMode) {
+      currentLeads.forEach(l => {
+        if (l?.id) leadMap.set(String(l.id), l);
+      });
+    }
 
     [...rawLeads, ...rawLpLeads].forEach(sl => {
       if (!sl) return;
       const id = String(sl.id || sl["ID Lead"] || sl.ID || `lead_sheet_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
-      const existing = leadMap.get(id);
+      const existing = existingLeadById.get(id);
       const name = sl.name || sl.Nome || sl["Nome"] || existing?.name || "Lead Planilha";
-      const email = sl.email || sl.Email || sl["Email"] || existing?.email || "";
+      const email = sl.email || sl.Email || sl["E-mail"] || sl["Email"] || existing?.email || "";
       const phone = sl.whatsapp || sl.WhatsApp || sl["WhatsApp"] || existing?.whatsapp || "";
       const pageTitle = sl.landingPageTitle || sl["Landing Page (Título)"] || sl.pageTitle || sl.landingPage || existing?.pageTitle || "";
       const score = Number(sl.score || sl.Score || sl["Score"]) || (existing?.score ?? 85);
@@ -730,6 +840,7 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
 
     const mergedList = Array.from(leadMap.values());
     writeStoredLeads(mergedList);
+    leadSubmissions = mergedList;
     updatedLeadsCount = mergedList.length;
   }
 
@@ -740,14 +851,26 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
   const allIncomingLps = [...rawLps, ...extraFullConfigs];
 
   let updatedPagesCount = 0;
-  if (allIncomingLps.length > 0) {
+  if (replaceMode ? hasLpsField : allIncomingLps.length > 0) {
     const currentPages = readStoredLandingPages();
-    const pageMap = new Map<string, any>();
+    const existingDiskMap = new Map<string, any>();
     currentPages.forEach(p => {
       if (!p || isCorruptedLeadRowAsLp(p)) return;
-      if (p.id) pageMap.set(String(p.id), p);
-      if (p.slug) pageMap.set(`slug:${p.slug}`, p);
+      if (p.id) existingDiskMap.set(String(p.id), p);
+      if (p.slug) existingDiskMap.set(`slug:${p.slug}`, p);
     });
+
+    const pageMap = new Map<string, any>();
+    if (!replaceMode) {
+      currentPages.forEach(p => {
+        if (!p || isCorruptedLeadRowAsLp(p)) return;
+        const pId = p.id ? String(p.id) : "";
+        const pSlug = p.slug ? String(p.slug) : "";
+        if ((pId && deletedSet.has(pId)) || (pSlug && deletedSet.has(pSlug))) return;
+        if (pId) pageMap.set(pId, p);
+        if (pSlug) pageMap.set(`slug:${pSlug}`, p);
+      });
+    }
 
     allIncomingLps.forEach((rawSp: any) => {
       if (!rawSp || isCorruptedLeadRowAsLp(rawSp)) return;
@@ -757,7 +880,11 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
       if (!id && !slug) return;
       if ((id && deletedSet.has(id)) || (slug && deletedSet.has(slug))) return;
 
-      const existing = (id ? pageMap.get(id) : null) || (slug ? pageMap.get(`slug:${slug}`) : null);
+      const existing =
+        (id ? pageMap.get(id) : null) ||
+        (slug ? pageMap.get(`slug:${slug}`) : null) ||
+        (id ? existingDiskMap.get(id) : null) ||
+        (slug ? existingDiskMap.get(`slug:${slug}`) : null);
 
       const existingTime = getLpTimestampMs(existing);
       const spTime = getLpTimestampMs(sp);
@@ -825,9 +952,16 @@ export function syncDriveDataToDisk(driveData: any): { leadsCount: number; pages
 
     const uniquePages = Array.from(new Set(Array.from(pageMap.values())));
     writeStoredLandingPages(uniquePages);
+    if (replaceMode) {
+      previewPagesStore.clear();
+      lastSavedPreviewPage = null;
+    }
     uniquePages.forEach((p) => {
       if (p?.id) previewPagesStore.set(p.id, p);
-      if (p?.slug) previewPagesStore.set(p.slug, p);
+      if (p?.slug) {
+        previewPagesStore.set(p.slug, p);
+        previewPagesStore.set(normalizeSlugServer(p.slug), p);
+      }
       if (p?.previewToken) previewPagesStore.set(p.previewToken, p);
     });
     updatedPagesCount = uniquePages.length;
@@ -1815,10 +1949,7 @@ cometLpRouter.post("/api/landing-pages/conversion", async (req, res) => {
 cometLpRouter.delete("/api/pages/preview/:tokenOrId", (req, res) => {
   const { tokenOrId } = req.params;
   if (tokenOrId) {
-    previewPagesStore.delete(tokenOrId);
-    if (lastSavedPreviewPage?.id === tokenOrId || lastSavedPreviewPage?.previewToken === tokenOrId) {
-      lastSavedPreviewPage = null;
-    }
+    removeLandingPagesFromServerDisk([tokenOrId]);
   }
   return res.json({ success: true });
 });
@@ -1827,10 +1958,12 @@ cometLpRouter.delete("/api/pages/preview/:tokenOrId", (req, res) => {
 cometLpRouter.get("/api/leads", async (req, res) => {
   try {
     const pageId = req.query.pageId as string;
-    const cloudDb = await fetchCloudDbFromGasServer().catch(() => null);
+    const force = req.query.nocache === "1" || req.query.refresh === "1";
+    const cloudDb = await fetchCloudDbFromGasServer(force).catch(() => null);
     let list: any[] = [];
     if (cloudDb && (Array.isArray(cloudDb.leads) || Array.isArray(cloudDb.leads_landing_pages))) {
       list = [...(cloudDb.leads || []), ...(cloudDb.leads_landing_pages || [])];
+      try { syncDriveDataToDisk(cloudDb, { replace: true }); } catch {}
     } else {
       list = readStoredLeads();
       if (list.length === 0 && leadSubmissions.length > 0) {
@@ -1894,12 +2027,21 @@ cometLpRouter.put("/api/leads/:id", async (req, res) => {
 cometLpRouter.delete("/api/leads/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const leadsList = readStoredLeads();
-    const index = leadsList.findIndex((l) => l.id === id);
-    if (index !== -1) {
-      leadsList.splice(index, 1);
-      writeStoredLeads(leadsList);
-      leadSubmissions = leadsList;
+    const email = typeof req.query.email === "string" ? req.query.email : undefined;
+    const whatsapp = typeof req.query.whatsapp === "string" ? req.query.whatsapp : undefined;
+    removeLeadsFromServerDisk([id], email, whatsapp);
+    return res.json({ success: true });
+  } catch (e: any) {
+    return res.status(500).json({ error: e.message });
+  }
+});
+
+// Bulk delete lead submissions
+cometLpRouter.post("/api/leads/bulk-delete", async (req, res) => {
+  try {
+    const { ids } = req.body || {};
+    if (Array.isArray(ids) && ids.length > 0) {
+      removeLeadsFromServerDisk(ids);
     }
     return res.json({ success: true });
   } catch (e: any) {
@@ -1929,37 +2071,44 @@ cometLpRouter.post("/api/webhook/submit-lead", async (req, res) => {
 
     if (targetWebhook && targetWebhook.trim().length > 0) {
       try {
-        const payload = {
-          event: "lead_converted",
-          timestamp: lead.submittedAt,
-          lead: {
-            name: lead.name,
-            whatsapp: lead.whatsapp,
-            email: lead.email,
-            quiz_diagnosis: lead.quizAnswers,
-          },
-          tracking: {
-            page_id: lead.pageId,
-            page_title: lead.pageTitle,
-            ...lead.utms,
-          },
-        };
-
-        const response = await fetch(targetWebhook, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "User-Agent": "People-CRO-Builder/1.0",
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (response.ok) {
-          lead.webhookStatus = "success";
-          lead.webhookResponse = `Status ${response.status} OK`;
-        } else {
+        const safeCheck = await validateSafePublicHttpUrl(targetWebhook);
+        if (!safeCheck.ok || !safeCheck.url) {
           lead.webhookStatus = "failed";
-          lead.webhookResponse = `HTTP Error ${response.status}: ${response.statusText}`;
+          lead.webhookResponse = safeCheck.error || "Webhook URL bloqueada por segurança.";
+        } else {
+          const payload = {
+            event: "lead_converted",
+            timestamp: lead.submittedAt,
+            lead: {
+              name: lead.name,
+              whatsapp: lead.whatsapp,
+              email: lead.email,
+              quiz_diagnosis: lead.quizAnswers,
+            },
+            tracking: {
+              page_id: lead.pageId,
+              page_title: lead.pageTitle,
+              ...lead.utms,
+            },
+          };
+
+          const response = await fetch(safeCheck.url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": "People-CRO-Builder/1.0",
+            },
+            body: JSON.stringify(payload),
+            redirect: "manual",
+          });
+
+          if (response.ok) {
+            lead.webhookStatus = "success";
+            lead.webhookResponse = `Status ${response.status} OK`;
+          } else {
+            lead.webhookStatus = "failed";
+            lead.webhookResponse = `HTTP Error ${response.status}: ${response.statusText}`;
+          }
         }
       } catch (err: any) {
         console.error("Webhook forwarding error:", err);
@@ -2179,6 +2328,8 @@ cometLpRouter.post("/api/submit-lead", async (req, res) => {
       if (targetWebhook && targetWebhook.trim().length > 0) {
         tasks.push((async () => {
           try {
+            const safeCheck = await validateSafePublicHttpUrl(targetWebhook);
+            if (!safeCheck.ok || !safeCheck.url) return;
             const controller = new AbortController();
             const tId = setTimeout(() => controller.abort(), 2500);
             const payload = {
@@ -2902,11 +3053,11 @@ cometLpRouter.get("/api/landing-pages", async (req, res) => {
     let cloudDb: any = cloudDbCache?.data || null;
     if (forceRefresh || (diskPages.length === 0 && !cloudDb)) {
       cloudDb = await fetchCloudDbFromGasServer(forceRefresh).catch(() => null);
-      if (cloudDb) syncDriveDataToDisk(cloudDb);
+      if (cloudDb) syncDriveDataToDisk(cloudDb, { replace: true });
     } else if (cacheAgeMs > 12000) {
       fetchCloudDbFromGasServer(false)
         .then((db) => {
-          if (db) syncDriveDataToDisk(db);
+          if (db) syncDriveDataToDisk(db, { replace: true });
         })
         .catch(() => {});
     }
@@ -2916,13 +3067,13 @@ cometLpRouter.get("/api/landing-pages", async (req, res) => {
     let storedLeads: any[] = [];
 
     if (cloudDb && Array.isArray(cloudDb.landingPages)) {
-      const mergedMap = new Map<string, any>();
+      const diskMap = new Map<string, any>();
       diskPages.forEach((dp: any) => {
-        if (dp?.id && !deletedSet.has(String(dp.id)) && !(dp.slug && deletedSet.has(String(dp.slug)))) {
-          mergedMap.set(String(dp.id), dp);
-        }
+        if (dp?.id) diskMap.set(String(dp.id), dp);
+        if (dp?.slug) diskMap.set(`slug:${String(dp.slug)}`, dp);
       });
 
+      const mergedMap = new Map<string, any>();
       const remoteCandidates = [
         ...(Array.isArray(cloudDb.landingPages) ? cloudDb.landingPages : []),
         ...collectExtraLpConfigsFromPayload(cloudDb),
@@ -2940,7 +3091,10 @@ cometLpRouter.get("/api/landing-pages", async (req, res) => {
         const normRemote = normalizeLpServer(p);
         const key = String(normRemote.id || normRemote.slug || "");
         if (!key) continue;
-        const localMatch = mergedMap.get(key);
+        const localMatch =
+          mergedMap.get(key) ||
+          diskMap.get(key) ||
+          (normRemote.slug ? diskMap.get(`slug:${String(normRemote.slug)}`) : undefined);
         if (!localMatch) {
           mergedMap.set(key, normRemote);
         } else {
@@ -3242,34 +3396,8 @@ cometLpRouter.post("/api/landing-pages/:id/clear-test-leads", async (req, res) =
 // DELETE single landing page
 cometLpRouter.delete("/api/landing-pages/:id", async (req, res) => {
   try {
-    invalidateCloudDbCache();
     const { id } = req.params;
-    const current = readStoredLandingPages();
-    const filtered = current.filter((p) => p.id !== id && p.slug !== id);
-    writeStoredLandingPages(filtered);
-
-    previewPagesStore.delete(id);
-
-    const webappUrl = getDriveWebAppUrlServer();
-    if (webappUrl && process.env.VERCEL) {
-      try {
-        const controller = new AbortController();
-        const tId = setTimeout(() => controller.abort(), 4000);
-        await fetch(webappUrl, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "DELETE_LANDING_PAGE",
-            lpId: id,
-            id,
-          }),
-          redirect: "follow",
-          signal: controller.signal,
-        }).catch(() => {});
-        clearTimeout(tId);
-      } catch {}
-    }
-
+    removeLandingPagesFromServerDisk([id]);
     res.json({ success: true, id });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Internal server error" });
@@ -3284,13 +3412,7 @@ cometLpRouter.post("/api/landing-pages/bulk-delete", async (req, res) => {
       return res.json({ success: true, count: 0 });
     }
 
-    const idSet = new Set(ids);
-    const current = readStoredLandingPages();
-    const filtered = current.filter((p) => !idSet.has(p.id) && !idSet.has(p.slug));
-    writeStoredLandingPages(filtered);
-
-    ids.forEach((i) => previewPagesStore.delete(i));
-
+    removeLandingPagesFromServerDisk(ids);
     res.json({ success: true, count: ids.length });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Internal server error" });
@@ -3300,13 +3422,22 @@ cometLpRouter.post("/api/landing-pages/bulk-delete", async (req, res) => {
 // POST clean database keeping one
 cometLpRouter.post("/api/landing-pages/clean-keep-one", async (req, res) => {
   try {
+    invalidateCloudDbCache();
     const { keepId } = req.body || {};
     const current = readStoredLandingPages();
     let kept = current.find((p) => p.id === keepId || p.slug === keepId);
     if (!kept && current.length > 0) kept = current[0];
 
+    previewPagesStore.clear();
+    lastSavedPreviewPage = null;
     if (kept) {
       writeStoredLandingPages([kept]);
+      if (kept.id) previewPagesStore.set(kept.id, kept);
+      if (kept.slug) {
+        previewPagesStore.set(kept.slug, kept);
+        previewPagesStore.set(normalizeSlugServer(kept.slug), kept);
+      }
+      if (kept.previewToken) previewPagesStore.set(kept.previewToken, kept);
     } else {
       writeStoredLandingPages([]);
     }
@@ -3731,7 +3862,9 @@ cometLpRouter.all("/api/drive/sync", async (req, res) => {
 
     // Se o cliente enviou um payload para sincronizar
     if (clientData && (Array.isArray(clientData.leads) || Array.isArray(clientData.landingPages))) {
-      const counts = syncDriveDataToDisk(clientData);
+      invalidateCloudDbCache();
+      const replaceMode = clientData._replaceMode === true || clientData._authoritativeSync === true;
+      const counts = syncDriveDataToDisk(clientData, { replace: replaceMode });
       return res.json({ success: true, synced: true, source: "client-push", ...counts });
     }
 
@@ -3746,7 +3879,7 @@ cometLpRouter.all("/api/drive/sync", async (req, res) => {
     const fetchRes = await fetch(webappUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "FORCE_READ_SHEETS" }),
+      body: JSON.stringify({ action: "FORCE_READ_SHEETS", authoritative: true }),
       signal: controller.signal,
       redirect: "follow",
     });
@@ -3759,8 +3892,9 @@ cometLpRouter.all("/api/drive/sync", async (req, res) => {
     } catch {}
 
     if (parsed) {
+      invalidateCloudDbCache();
       const content = parsed.data || parsed.content || parsed;
-      const counts = syncDriveDataToDisk(content);
+      const counts = syncDriveDataToDisk(content, { replace: true });
       return res.json({ success: true, synced: true, source: "sheets-pull", ...counts, data: content });
     }
 

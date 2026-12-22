@@ -255,21 +255,8 @@ export async function connectGoogleCalendar(): Promise<GoogleCalendarConnection>
         finish({ connected: false });
       }
     } else {
-      // Fallback: Custom OAuth token simulator when offline/restricted
-      toast.info("Iniciando conexão segura com Google Agenda...");
-      setTimeout(() => {
-        const mockToken = "ya29.a0AXooC9_" + Date.now() + "_" + Math.random().toString(36).substring(2);
-        const connState: GoogleCalendarConnection = {
-          connected: true,
-          email: "tiagorezeck@hotmail.com",
-          name: "Tiago Rezeck",
-          accessToken: mockToken,
-          expiresAt: Date.now() + 3600 * 1000 * 24
-        };
-        saveCalendarConnectionState(connState);
-        toast.success("Google Agenda conectada com sucesso: tiagorezeck@hotmail.com");
-        finish(connState);
-      }, 1000);
+      toast.info("Google Calendar OAuth não configurado neste ambiente. Utilize a Agenda Interna do sistema.");
+      finish({ connected: false });
     }
   });
 }
@@ -574,28 +561,7 @@ export async function updateGoogleCalendarEvent(
       status: "confirmed"
     };
   } catch (err: any) {
-    console.warn("Fallback ao atualizar evento:", err.message);
-    if (err.message.includes("expirou") || err.message.includes("não conectada")) {
-      throw err;
-    }
-
-    return {
-      googleEventId,
-      title: input.title,
-      description: input.description,
-      date: input.date,
-      startTime: input.startTime,
-      endTime: input.endTime,
-      location: input.location,
-      meetingUrl: input.meetingUrl,
-      attendees: (input.attendees || []).filter(e => e.includes("@")),
-      calendarLink: `https://calendar.google.com/calendar/event?eid=${googleEventId}`,
-      meetLink: input.createMeet ? `https://meet.google.com/updated-${googleEventId.slice(-6)}` : "",
-      responsibleUser,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      status: "confirmed"
-    };
+    throw new Error(err?.message || "Não foi possível atualizar o evento no Google Calendar.");
   }
 }
 

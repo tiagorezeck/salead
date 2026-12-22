@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Calendar,
@@ -18,13 +18,19 @@ import {
   Users,
   ArrowUpRight,
   Trash2,
+  Plus,
+  Pencil,
+  Save,
 } from "lucide-react";
 import type {
   AgendaBooking,
+  AgendaBookingAttendanceType,
   AgendaBookingStatus,
   AgendaEvent,
   AgendaFormResponse,
+  AgendaSchedule,
   AgendaWaitlistEntry,
+  ManualBookingInput,
 } from "@/types/agenda";
 import {
   buildGoogleCalendarTemplateLink,
@@ -32,6 +38,8 @@ import {
   buildWhatsAppLink,
   formatDateBR,
   getEventSlotsForDate,
+  isBookingDayExpired,
+  normalizeTimeHHMM,
 } from "@/lib/agenda-engine";
 import { cloudStore } from "@/services/cloudStorageService";
 import { cn } from "@/lib/utils";
@@ -65,6 +73,8 @@ const BOOKING_STATUS_META: Record<
 interface EventDetailModalProps {
   booking: AgendaBooking | null;
   events: AgendaEvent[];
+  schedules?: AgendaSchedule[];
+  users?: Array<{ id: string; name: string }>;
   formResponses: AgendaFormResponse[];
   onClose: () => void;
   onUpdateStatus: (
@@ -78,27 +88,68 @@ interface EventDetailModalProps {
     novaHoraInicio: string,
     novaHoraFim: string
   ) => Promise<any>;
+  onEditDetails?: (
+    idAgendamento: string,
+    updates: {
+      data_agendamento?: string;
+      hora_inicio?: string;
+      hora_fim?: string;
+      status?: AgendaBookingStatus;
+      tipo_atendimento?: AgendaBookingAttendanceType;
+      lead_local?: string;
+      aluno_ganhador?: string;
+      responsavel_nome?: string;
+      observacoes?: string;
+    }
+  ) => Promise<any>;
   onDeleteBooking?: (idAgendamento: string) => Promise<any>;
 }
 
 export const EventDetailModal: React.FC<EventDetailModalProps> = ({
   booking,
   events,
+  schedules = [],
+  users = [],
   formResponses,
   onClose,
   onUpdateStatus,
   onReschedule,
+  onEditDetails,
   onDeleteBooking,
 }) => {
   const navigate = useNavigate();
   const [rescheduleMode, setRescheduleMode] = useState(false);
+  const [editMode, setEditMode] = useState(false);
   const [newDate, setNewDate] = useState(booking?.data_agendamento || "");
   const [newStartTime, setNewStartTime] = useState(booking?.hora_inicio || "09:00");
   const [newEndTime, setNewEndTime] = useState(booking?.hora_fim || "09:30");
+  const [editLocal, setEditLocal] = useState(booking?.lead_local || "");
+  const [editAluno, setEditAluno] = useState(booking?.aluno_ganhador || "");
+  const [editOwner, setEditOwner] = useState(booking?.responsavel_nome || "");
+  const [editTipo, setEditTipo] = useState<AgendaBookingAttendanceType>(
+    booking?.tipo_atendimento || "NORMAL"
+  );
+  const [editObs, setEditObs] = useState(booking?.observacoes || "");
   const [cancelMode, setCancelMode] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [confirmDeleteModal, setConfirmDeleteModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!booking) return;
+    setRescheduleMode(false);
+    setEditMode(false);
+    setCancelMode(false);
+    setConfirmDeleteModal(false);
+    setNewDate(booking.data_agendamento || "");
+    setNewStartTime(booking.hora_inicio || "09:00");
+    setNewEndTime(booking.hora_fim || "09:30");
+    setEditLocal(booking.lead_local || "");
+    setEditAluno(booking.aluno_ganhador || "");
+    setEditOwner(booking.responsavel_nome || "");
+    setEditTipo(booking.tipo_atendimento || "NORMAL");
+    setEditObs(booking.observacoes || "");
+  }, [booking?.id_agendamento]);
 
   const eventObj = useMemo(
     () => (booking ? events.find((e) => e.id_evento === booking.id_evento) || null : null),
@@ -170,6 +221,34 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
     }
   };
 
+  const handleSaveDetails = async () => {
+    if (!onEditDetails) return;
+    setSubmitting(true);
+    try {
+      await onEditDetails(booking.id_agendamento, {
+        lead_local: editLocal.trim(),
+        aluno_ganhador: editAluno.trim(),
+        responsavel_nome: editOwner.trim(),
+        tipo_atendimento: editTipo,
+        observacoes: editObs.trim(),
+      });
+      setEditMode(false);
+    } catch (err: any) {
+      toast.error(err?.message || "Não foi possível salvar os detalhes.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const isExpiredPending =
+    booking.status === "CONFIRMADO" &&
+    isBookingDayExpired(
+      { agendaSchedules: schedules, agendaEvents: events },
+      booking.data_agendamento,
+      booking.id_evento,
+      booking.hora_fim || booking.hora_inicio
+    );
+
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
       <div className="w-full max-w-2xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden my-6">
@@ -192,6 +271,16 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
               >
                 {statusMeta.label}
               </span>
+              {booking.tipo_atendimento === "ENCAIXE" && (
+                <span className="rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase">
+                  Encaixe Extra
+                </span>
+              )}
+              {booking.tipo_atendimento === "AVULSO" && (
+                <span className="rounded-md border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-300 px-2 py-0.5 text-[10px] font-bold uppercase">
+                  Avulso
+                </span>
+              )}
             </div>
             <h3 className="text-lg font-bold text-foreground truncate">
               {booking.evento_nome || eventObj?.nome || "Agendamento"}
@@ -298,9 +387,126 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
             </div>
           )}
 
+          {isExpiredPending && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+              <span>
+                O horário/dia deste atendimento já encerrou e aguarda confirmação de presença ou marcação como No-Show.
+              </span>
+            </div>
+          )}
+
+          {booking.aluno_ganhador && (
+            <div className="rounded-xl border border-border bg-background px-4 py-2.5 text-xs flex items-center justify-between">
+              <span className="text-muted-foreground font-semibold">Indicação / Aluno Ganhador:</span>
+              <span className="font-bold text-foreground">{booking.aluno_ganhador}</span>
+            </div>
+          )}
+
           {booking.motivo_cancelamento && booking.status === "CANCELADO" && (
             <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
               <strong>Motivo do cancelamento:</strong> {booking.motivo_cancelamento}
+            </div>
+          )}
+
+          {/* Inline Edit Details Panel */}
+          {editMode && onEditDetails && (
+            <div className="rounded-xl border border-orange-500/30 bg-orange-500/5 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-bold text-foreground">Editar Informações do Atendimento</div>
+                <button
+                  type="button"
+                  onClick={() => setEditMode(false)}
+                  className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  Fechar edição
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-muted-foreground uppercase mb-1">
+                    Local / Unidade / Bairro
+                  </label>
+                  <input
+                    type="text"
+                    value={editLocal}
+                    onChange={(e) => setEditLocal(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-muted-foreground uppercase mb-1">
+                    Indicação / Aluno Ganhador
+                  </label>
+                  <input
+                    type="text"
+                    value={editAluno}
+                    onChange={(e) => setEditAluno(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-muted-foreground uppercase mb-1">
+                    Responsável
+                  </label>
+                  {users.length > 0 ? (
+                    <select
+                      value={editOwner}
+                      onChange={(e) => setEditOwner(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="">Sem responsável definido</option>
+                      {users.map((u) => (
+                        <option key={u.id} value={u.name}>
+                          {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={editOwner}
+                      onChange={(e) => setEditOwner(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-muted-foreground uppercase mb-1">
+                    Tipo de Atendimento
+                  </label>
+                  <select
+                    value={editTipo}
+                    onChange={(e) => setEditTipo(e.target.value as AgendaBookingAttendanceType)}
+                    className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="NORMAL">Normal (Grade Padrão)</option>
+                    <option value="ENCAIXE">Encaixe (Extra)</option>
+                    <option value="AVULSO">Avulso (Horário Livre)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-muted-foreground uppercase mb-1">
+                  Observações
+                </label>
+                <textarea
+                  rows={2}
+                  value={editObs}
+                  onChange={(e) => setEditObs(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs resize-none"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleSaveDetails}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {submitting ? "Salvando..." : "Salvar Detalhes"}
+                </button>
+              </div>
             </div>
           )}
 
@@ -465,6 +671,19 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            {onEditDetails && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditMode((v) => !v);
+                  setRescheduleMode(false);
+                  setCancelMode(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-xs font-semibold hover:bg-muted cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5" /> Editar Dados
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -472,6 +691,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
                 setNewStartTime(booking.hora_inicio);
                 setNewEndTime(booking.hora_fim);
                 setRescheduleMode((v) => !v);
+                setEditMode(false);
                 setCancelMode(false);
               }}
               className="inline-flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-xs font-semibold hover:bg-muted cursor-pointer"
@@ -570,6 +790,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
 interface BookingsScheduleViewProps {
   bookings: AgendaBooking[];
   events: AgendaEvent[];
+  schedules?: AgendaSchedule[];
   waitlist: AgendaWaitlistEntry[];
   formResponses: AgendaFormResponse[];
   users: Array<{ id: string; name: string }>;
@@ -589,12 +810,16 @@ interface BookingsScheduleViewProps {
     novaHoraInicio: string,
     novaHoraFim: string
   ) => Promise<any>;
+  onEditDetails?: EventDetailModalProps["onEditDetails"];
   onDeleteBooking?: (idAgendamento: string) => Promise<any>;
+  onOpenManualBooking?: (prefill?: Partial<ManualBookingInput>) => void;
+  onDeleteWaitlist?: (idEspera: string) => Promise<any>;
 }
 
 export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
   bookings,
   events,
+  schedules = [],
   waitlist,
   formResponses,
   users,
@@ -605,16 +830,31 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
   onSelectBooking,
   onUpdateStatus,
   onReschedule,
+  onEditDetails,
   onDeleteBooking,
+  onOpenManualBooking,
+  onDeleteWaitlist,
 }) => {
   const [subMode, setSubMode] = useState<"bookings" | "waitlist">("bookings");
   const [search, setSearch] = useState("");
   const [eventFilter, setEventFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [hourFilter, setHourFilter] = useState<string>("ALL");
   const [ownerFilter, setOwnerFilter] = useState<string>("ALL");
   const [confirmDeleteRowId, setConfirmDeleteRowId] = useState<string | null>(null);
+  const [confirmDeleteWaitId, setConfirmDeleteWaitId] = useState<string | null>(null);
   // Padrão = "all" para que nenhum agendamento futuro/passado fique oculto silenciosamente
   const [dateScope, setDateScope] = useState<"all" | "global_period">("all");
+
+  const availableHours = useMemo(() => {
+    const set = new Set<string>();
+    bookings.forEach((b) => {
+      if (eventFilter !== "ALL" && b.id_evento !== eventFilter) return;
+      const hi = normalizeTimeHHMM(b.hora_inicio) || b.hora_inicio;
+      if (hi && hi !== "ALL_DAY") set.add(hi);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [bookings, eventFilter]);
 
   const filteredBookings = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -632,6 +872,10 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
         if (statusFilter !== "ALL" && b.status !== statusFilter) {
           return false;
         }
+        if (hourFilter !== "ALL") {
+          const hi = normalizeTimeHHMM(b.hora_inicio) || b.hora_inicio;
+          if (hi !== hourFilter) return false;
+        }
         if (dateScope === "global_period" && dateFilter.from && dateFilter.to) {
           const dt = new Date(`${b.data_agendamento}T12:00:00`);
           if (
@@ -646,7 +890,7 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
         if (q) {
           const hay = `${b.protocolo} ${b.lead_nome || ""} ${b.lead_whatsapp || ""} ${
             b.lead_email || ""
-          } ${b.evento_nome || ""} ${b.responsavel_nome || ""}`.toLowerCase();
+          } ${b.lead_local || ""} ${b.evento_nome || ""} ${b.responsavel_nome || ""}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -663,6 +907,7 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
     ownerFilter,
     eventFilter,
     statusFilter,
+    hourFilter,
     dateScope,
     dateFilter,
     search,
@@ -673,7 +918,7 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
     return waitlist.filter((w) => {
       if (eventFilter !== "ALL" && w.id_evento !== eventFilter) return false;
       if (q) {
-        const hay = `${w.nome} ${w.whatsapp} ${w.email || ""} ${w.evento_nome || ""}`.toLowerCase();
+        const hay = `${w.nome} ${w.whatsapp} ${w.email || ""} ${w.evento_nome || ""} ${w.local || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -753,6 +998,21 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
                 <option value="CANCELADO">Cancelados</option>
               </select>
 
+              {availableHours.length > 0 && (
+                <select
+                  value={hourFilter}
+                  onChange={(e) => setHourFilter(e.target.value)}
+                  className="rounded-xl border border-border bg-card px-3 py-2 text-xs font-mono font-semibold cursor-pointer"
+                >
+                  <option value="ALL">Todos Horários</option>
+                  {availableHours.map((hh) => (
+                    <option key={hh} value={hh}>
+                      {hh}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {isAdmin && (
                 <select
                   value={ownerFilter}
@@ -795,6 +1055,16 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
                 </button>
               </div>
             </>
+          )}
+
+          {onOpenManualBooking && (
+            <button
+              type="button"
+              onClick={() => onOpenManualBooking()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 px-3 py-2 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shadow-xs"
+            >
+              <Plus className="h-3.5 w-3.5" /> Novo Agendamento / Encaixe
+            </button>
           )}
         </div>
       </div>
@@ -846,12 +1116,25 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="font-bold text-foreground truncate max-w-[220px]">
-                            {bk.evento_nome || "Evento"}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-foreground truncate max-w-[200px]">
+                              {bk.evento_nome || "Evento"}
+                            </span>
+                            {bk.tipo_atendimento === "ENCAIXE" && (
+                              <span className="rounded border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                                Encaixe Extra
+                              </span>
+                            )}
+                            {bk.tipo_atendimento === "AVULSO" && (
+                              <span className="rounded border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                                Avulso
+                              </span>
+                            )}
                           </div>
                           <div className="font-mono text-[10px] text-muted-foreground">
                             {bk.protocolo} ·{" "}
                             {bk.origem === "CRM_MANUAL" ? "Manual CRM" : "Link Público"}
+                            {bk.lead_local ? ` · ${bk.lead_local}` : ""}
                           </div>
                         </td>
                         <td className="px-4 py-3">
@@ -994,7 +1277,7 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
                   </div>
                   <div className="text-sm font-bold text-foreground truncate">{w.nome}</div>
                   <div className="text-xs font-mono text-muted-foreground">
-                    {w.whatsapp} {w.email ? `· ${w.email}` : ""}
+                    {w.whatsapp} {w.email ? `· ${w.email}` : ""} {w.local ? `· ${w.local}` : ""}
                   </div>
                   {w.observacoes && (
                     <div className="text-xs text-muted-foreground line-clamp-2">
@@ -1002,14 +1285,69 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
                     </div>
                   )}
                 </div>
-                <a
-                  href={waHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 shrink-0"
-                >
-                  <MessageCircle className="h-3.5 w-3.5" /> Convidar
-                </a>
+                <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 shrink-0">
+                  {onOpenManualBooking && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenManualBooking({
+                          id_evento: w.id_evento,
+                          id_lead: w.id_lead,
+                          nome: w.nome,
+                          whatsapp: w.whatsapp,
+                          email: w.email || "",
+                          local: w.local || "",
+                          aluno_ganhador: w.aluno_ganhador || "",
+                          observacoes: w.observacoes || "",
+                          waitlist_id: w.id_espera,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-orange-600 hover:bg-orange-500 px-3 py-2 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Agendar / Encaixar
+                    </button>
+                  )}
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> Convidar
+                  </a>
+                  {onDeleteWaitlist && (
+                    confirmDeleteWaitId === w.id_espera ? (
+                      <div className="inline-flex items-center gap-1 rounded-xl border border-destructive/40 bg-destructive/10 px-2 py-1 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteWaitlist(w.id_espera);
+                            setConfirmDeleteWaitId(null);
+                          }}
+                          className="rounded bg-destructive px-1.5 py-0.5 font-bold text-destructive-foreground cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteWaitId(null)}
+                          className="rounded border border-border bg-background px-1.5 py-0.5 font-semibold cursor-pointer"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteWaitId(w.id_espera)}
+                        title="Remover da lista de espera"
+                        className="p-2 rounded-xl border border-border text-muted-foreground hover:text-destructive hover:border-destructive/40 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )
+                  )}
+                </div>
               </div>
             );
           })}
@@ -1020,10 +1358,13 @@ export const BookingsScheduleView: React.FC<BookingsScheduleViewProps> = ({
       <EventDetailModal
         booking={selectedBooking}
         events={events}
+        schedules={schedules}
+        users={users}
         formResponses={formResponses}
         onClose={() => onSelectBooking(null)}
         onUpdateStatus={onUpdateStatus}
         onReschedule={onReschedule}
+        onEditDetails={onEditDetails}
         onDeleteBooking={onDeleteBooking}
       />
     </div>

@@ -13,6 +13,7 @@ function ProductsPage() {
   const [search, setSearch] = useState("");
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filtered = products.filter(p => 
     p.name.toLowerCase().includes(search.toLowerCase()) || 
@@ -116,26 +117,45 @@ function ProductsPage() {
                   </td>
                   <td className="px-5 py-4 text-right relative">
                     <button 
-                      onClick={() => setActiveMenu(activeMenu === p.id ? null : p.id)}
+                      onClick={() => { setConfirmDeleteId(null); setActiveMenu(activeMenu === p.id ? null : p.id); }}
                       className="p-2 hover:bg-muted rounded-lg text-muted-foreground transition-colors"
                     >
                       <MoreVertical className="h-4 w-4" />
                     </button>
                     
                     {activeMenu === p.id && (
-                      <div className="absolute right-12 top-1/2 -translate-y-1/2 bg-card border border-border rounded-xl shadow-2xl z-10 py-1 min-w-[120px] animate-in fade-in zoom-in-95">
+                      <div className="absolute right-12 top-1/2 -translate-y-1/2 bg-card border border-border rounded-xl shadow-2xl z-10 py-1 min-w-[140px] animate-in fade-in zoom-in-95">
                         <button 
                           onClick={() => { setEditingProduct(p); setActiveMenu(null); }}
                           className="w-full text-left px-3 py-2 text-xs hover:bg-muted flex items-center gap-2"
                         >
                           <Pencil className="h-3.5 w-3.5 text-primary" /> Editar
                         </button>
-                        <button 
-                          onClick={() => { if(confirm("Excluir este produto?")) deleteProduct(p.id); setActiveMenu(null); }}
-                          className="w-full text-left px-3 py-2 text-xs hover:bg-muted flex items-center gap-2 text-destructive"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Excluir
-                        </button>
+                        {confirmDeleteId === p.id ? (
+                          <div className="px-2 py-1.5 flex items-center justify-between gap-1 border-t border-border">
+                            <button
+                              type="button"
+                              onClick={() => { deleteProduct(p.id); setConfirmDeleteId(null); setActiveMenu(null); }}
+                              className="px-2 py-1 rounded bg-destructive text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              Excluir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 rounded bg-muted text-[10px] font-bold cursor-pointer"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <button 
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            className="w-full text-left px-3 py-2 text-xs hover:bg-muted flex items-center gap-2 text-destructive"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Excluir
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>

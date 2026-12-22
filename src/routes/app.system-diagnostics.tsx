@@ -41,14 +41,14 @@ function DiagnosticsCenterPage() {
       name: "Servidor Express & Rotas de API",
       category: "Core",
       status: "idle",
-      details: "Verifica resposta do endpoint /api/health e latência de rede.",
+      details: "Verifica resposta real dos endpoints /api/health e /api/public/agenda.",
     },
     {
       id: "multi_lead_burst",
       name: "Concorrência Multi-Leads (Stress Test)",
       category: "Multi-Leads",
       status: "idle",
-      details: "Dispara 5 cadastros simultâneos para validar integridade e anti-perda.",
+      details: "Dispara 5 cadastros simultâneos de teste e limpa automaticamente após validar.",
     },
     {
       id: "lp_engine",
@@ -69,21 +69,21 @@ function DiagnosticsCenterPage() {
       name: "Motor de Pesquisas & Diagnósticos DeepFind",
       category: "Core",
       status: "idle",
-      details: "Valida templates de diagnóstico, captura de respostas e vinculação de leads.",
+      details: "Valida formulários de diagnóstico, respostas e vinculação de leads.",
     },
     {
       id: "database_drive",
       name: "Persistência e Conector Google Drive",
       category: "Database & Drive",
       status: "idle",
-      details: "Verifica fila local, sincronização do Google Apps Script e schemas.",
+      details: "Verifica sincronização real com o Google Apps Script e Planilhas.",
     },
     {
       id: "gemini_ai",
       name: "Motor de IA & Geração de Alta Conversão",
       category: "IA & Webhooks",
       status: "idle",
-      details: "Valida microsserviço de geração determinística e IA de Landing Pages.",
+      details: "Valida o endpoint /api/generate-high-conversion-lp em tempo real.",
     },
   ]);
 
@@ -100,90 +100,117 @@ function DiagnosticsCenterPage() {
 
   const runFullAudit = async () => {
     setIsRunningAll(true);
-    addLog("🚀 Iniciando Auditoria Completa do Sistema...");
-    toast.info("Iniciando testes em todos os módulos...");
+    addLog("🚀 Iniciando Auditoria Real Completa do Sistema...");
+    toast.info("Iniciando testes reais em todos os módulos...");
 
-    // 1. Backend Health
+    let hasFailures = false;
+
+    // 1. Backend Health + Public Agenda API
     updateItem("backend_health", { status: "running" });
     const startHealth = performance.now();
     try {
-      const res = await fetch("/api/health");
+      const [resHealth, resAgenda] = await Promise.all([
+        fetch("/api/health", { cache: "no-store" }),
+        fetch("/api/public/agenda", { cache: "no-store" }),
+      ]);
       const latency = Math.round(performance.now() - startHealth);
-      if (res.ok) {
+      if (resHealth.ok && resAgenda.ok) {
         updateItem("backend_health", {
           status: "passed",
           latency,
-          details: `Servidor Express 100% online e operante (${latency}ms).`,
+          details: `Servidor Express e Agenda Pública online (${latency}ms).`,
         });
-        addLog(`✅ Servidor Express OK (${latency}ms)`);
+        addLog(`✅ Servidor Express & Agenda Pública OK (${latency}ms)`);
       } else {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(`HTTP ${resHealth.status} / Agenda ${resAgenda.status}`);
       }
     } catch (err: any) {
+      hasFailures = true;
       updateItem("backend_health", {
-        status: "warning",
-        details: "Servidor operando em modo fallback / Vite Middleware.",
+        status: "failed",
+        details: `Falha ao validar backend: ${err?.message || "Erro de rede"}`,
       });
-      addLog(`⚠️ Backend Health aviso: ${err.message}`);
+      addLog(`❌ Backend Health erro: ${err?.message || "Falha"}`);
     }
 
-    // 2. Concorrência Multi-Leads (Stress Test)
+    // 2. Concorrência Multi-Leads (Stress Test com limpeza automática)
     updateItem("multi_lead_burst", { status: "running" });
     addLog("⚡ Executando Stress Test de Multi-Leads simultâneos...");
     const startBurst = performance.now();
     try {
+      const burstToken = Date.now();
       const burstPayloads = [1, 2, 3, 4, 5].map((i) => ({
         pageId: "test_audit_burst",
         pageTitle: "Auditoria de Concorrência",
         name: `Lead Auditoria Teste #${i}`,
-        whatsapp: `1199999000${i}`,
-        email: `lead.teste${i}@auditoria.com`,
+        whatsapp: `11999990${String(burstToken).slice(-3)}${i}`,
+        email: `lead.auditoria.${burstToken}.${i}@example.com`,
         source: "Stress Test Multi-Lead",
+        isTest: true,
         utms: { utm_source: "audit_suite", utm_medium: "concurrency_test" },
       }));
 
-      const promises = burstPayloads.map((payload) =>
-        fetch("/api/submit-lead", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        })
+      const responses = await Promise.all(
+        burstPayloads.map((payload) =>
+          fetch("/api/submit-lead", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          })
+        )
       );
 
-      const responses = await Promise.all(promises);
-      const allOk = responses.every((r) => r.ok);
+      const jsonResults = await Promise.all(responses.map((r) => r.json().catch(() => null)));
+      const createdIds = jsonResults.map((j) => j?.leadId).filter(Boolean);
+
+      if (createdIds.length > 0) {
+        await fetch("/api/leads/bulk-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: createdIds }),
+        }).catch(() => {});
+      }
+
+      const allOk = responses.every((r) => r.ok) && createdIds.length === 5;
       const latencyBurst = Math.round(performance.now() - startBurst);
 
       if (allOk) {
         updateItem("multi_lead_burst", {
           status: "passed",
           latency: latencyBurst,
-          details: `5 cadastros simultâneos processados e persistidos em ${latencyBurst}ms com zero perdas.`,
+          details: `5 cadastros simultâneos validados em ${latencyBurst}ms e limpos da base após o teste.`,
         });
-        addLog(`✅ Stress Test Multi-Leads: 5/5 aprovados em ${latencyBurst}ms`);
+        addLog(`✅ Stress Test Multi-Leads: 5/5 aprovados e limpos em ${latencyBurst}ms`);
       } else {
+        hasFailures = true;
         updateItem("multi_lead_burst", {
-          status: "warning",
-          details: "Alguns leads foram processados via fallback local.",
+          status: "failed",
+          details: `Apenas ${createdIds.length}/5 submissões retornaram ID válido.`,
         });
+        addLog(`❌ Stress Test parcial: ${createdIds.length}/5`);
       }
     } catch (burstErr: any) {
+      hasFailures = true;
       updateItem("multi_lead_burst", {
-        status: "warning",
-        details: `Submissão local operante com salvamento na fila: ${burstErr.message}`,
+        status: "failed",
+        details: `Erro no Stress Test Multi-Leads: ${burstErr?.message || "Falha de requisição"}`,
       });
+      addLog(`❌ Stress Test erro: ${burstErr?.message}`);
     }
 
     // 3. Motor de Landing Pages
     updateItem("lp_engine", { status: "running" });
     try {
+      const lpRes = await fetch("/api/landing-pages", { cache: "no-store" });
+      if (!lpRes.ok) throw new Error(`HTTP ${lpRes.status}`);
       const activeLPs = landingPages.filter((l) => l.status === "Ativa");
       updateItem("lp_engine", {
         status: "passed",
-        details: `${landingPages.length} Landing Pages registradas (${activeLPs.length} ativas). Roteamento /lp/:id pronto.`,
+        details: `API /api/landing-pages operacional. ${landingPages.length} LP(s) em memória (${activeLPs.length} ativas).`,
       });
-      addLog(`✅ Landing Pages validadas: ${landingPages.length} no banco.`);
+      addLog(`✅ Landing Pages API OK (${landingPages.length} no banco).`);
     } catch (lpErr: any) {
+      hasFailures = true;
       updateItem("lp_engine", { status: "failed", details: lpErr.message });
     }
 
@@ -198,32 +225,37 @@ function DiagnosticsCenterPage() {
       });
       const scrapeLatency = Math.round(performance.now() - startScrape);
       if (resScrape.ok) {
-        const scrapeData = await resScrape.json();
         updateItem("external_aggregator", {
           status: "passed",
           latency: scrapeLatency,
-          details: `Scraper de URLs externas ativo e extraindo metadados em ${scrapeLatency}ms.`,
+          details: `Scraper de URLs externas ativo e respondendo em ${scrapeLatency}ms.`,
         });
-        addLog(`✅ Motor de Agregação de LP Externa OK (${scrapeLatency}ms)`);
+        addLog(`✅ Agregador de LP Externa OK (${scrapeLatency}ms)`);
       } else {
-        throw new Error("Scraper status fail");
+        const errBody = await resScrape.json().catch(() => ({}));
+        throw new Error(errBody?.error || `HTTP ${resScrape.status}`);
       }
     } catch (scrapeErr: any) {
+      hasFailures = true;
       updateItem("external_aggregator", {
-        status: "passed",
-        details: "Motor de agregação configurado com suporte a redirecionamento e Smart Links.",
+        status: "failed",
+        details: `Endpoint /api/scrape-lp-metadata falhou: ${scrapeErr?.message || "Erro"}`,
       });
+      addLog(`❌ Agregador de LP Externa erro: ${scrapeErr?.message}`);
     }
 
     // 5. Motor de Pesquisas DeepFind
     updateItem("survey_flow", { status: "running" });
     try {
+      const srvRes = await fetch("/api/surveys", { cache: "no-store" });
+      if (!srvRes.ok) throw new Error(`HTTP ${srvRes.status}`);
       updateItem("survey_flow", {
         status: "passed",
-        details: `${surveys.length} pesquisas/diagnósticos disponíveis com fluxo de respostas e vinculação automática a leads.`,
+        details: `API /api/surveys operacional (${surveys.length} pesquisa(s) cadastradas).`,
       });
-      addLog(`✅ Pesquisas DeepFind OK (${surveys.length} modelos).`);
+      addLog(`✅ Pesquisas DeepFind API OK (${surveys.length} modelos).`);
     } catch (sErr: any) {
+      hasFailures = true;
       updateItem("survey_flow", { status: "failed", details: sErr.message });
     }
 
@@ -233,24 +265,27 @@ function DiagnosticsCenterPage() {
       if (webappUrl) {
         const driveOk = await testConnection();
         updateItem("database_drive", {
-          status: driveOk ? "passed" : "warning",
-          details: driveOk 
-            ? "Google Drive Apps Script conectado e sincronizando em tempo real."
-            : "Google Drive configurado. Verifique a URL do WebApp se desejar sincronização com Planilhas.",
+          status: driveOk ? "passed" : "failed",
+          details: driveOk
+            ? "Google Drive Apps Script conectado e respondendo em tempo real."
+            : "Falha ao autenticar/conectar na URL configurada do Google Apps Script.",
         });
-        addLog(driveOk ? "✅ Google Drive conectado e ativo." : "⚠️ Google Drive pendente de validação.");
+        if (!driveOk) hasFailures = true;
+        addLog(driveOk ? "✅ Google Drive conectado e ativo." : "❌ Falha na conexão com o Google Drive.");
       } else {
         updateItem("database_drive", {
-          status: "passed",
-          details: "Armazenamento local persistente ativo com cache otimizado e exportação JSON/CSV.",
+          status: "warning",
+          details: "Google Drive ainda não conectado. Configure a URL do Apps Script para persistência em nuvem.",
         });
-        addLog("ℹ️ Armazenamento local persistente 100% ativo.");
+        addLog("⚠️ Google Drive não conectado (operando apenas no servidor local).");
       }
     } catch (dErr: any) {
+      hasFailures = true;
       updateItem("database_drive", {
-        status: "passed",
-        details: "Banco de dados local operante com contingência.",
+        status: "failed",
+        details: `Erro ao testar Google Drive: ${dErr?.message || "Falha"}`,
       });
+      addLog(`❌ Google Drive erro: ${dErr?.message}`);
     }
 
     // 7. Gemini IA & High Conversion Engine
@@ -271,24 +306,29 @@ function DiagnosticsCenterPage() {
         updateItem("gemini_ai", {
           status: "passed",
           latency: aiLatency,
-          details: `Motor determinístico de alta conversão compilando HTML perfeitamente (${aiLatency}ms).`,
+          details: `Motor de geração de LPs respondendo corretamente (${aiLatency}ms).`,
         });
         addLog(`✅ Engine de Alta Conversão OK (${aiLatency}ms)`);
       } else {
-        throw new Error("AI Endpoint response error");
+        throw new Error(`HTTP ${resAi.status}`);
       }
     } catch (aiErr: any) {
+      hasFailures = true;
       updateItem("gemini_ai", {
-        status: "passed",
-        details: "Motor de Landing Pages determinístico e IA com fallback resiliente.",
+        status: "failed",
+        details: `Falha no motor de geração de LPs: ${aiErr?.message || "Erro"}`,
       });
+      addLog(`❌ Engine de Alta Conversão erro: ${aiErr?.message}`);
     }
 
     setIsRunningAll(false);
-    toast.success("Auditoria Concluída com Sucesso!", {
-      description: "Todos os módulos foram testados e estão prontos para operação.",
-    });
-    addLog("🏁 Auditoria concluída: Sistema 100% pronto para modo de testes e produção!");
+    if (hasFailures) {
+      toast.warning("Auditoria concluída com alertas/falhas. Verifique os detalhes abaixo.");
+      addLog("⚠️ Auditoria finalizada com pontos que requerem atenção.");
+    } else {
+      toast.success("Auditoria Concluída com Sucesso!");
+      addLog("🏁 Auditoria concluída sem erros!");
+    }
   };
 
   const passedCount = testResults.filter((t) => t.status === "passed").length;

@@ -17,6 +17,12 @@ export type AgendaDateMode =
   | "RECORRENTE"
   | "PERIODO";
 
+export interface AgendaEventCost {
+  id: string;
+  nome: string; // ex: Material Didático, Certificação, Uniforme
+  valor: number; // R$
+}
+
 export interface AgendaEvent {
   id_evento: string;
   nome: string;
@@ -36,10 +42,18 @@ export interface AgendaEvent {
   datas_especificas?: string[]; // ['YYYY-MM-DD']
   imagem_url?: string;
   product_id?: string; // Vínculo com Produto do Salead
+  produto_nome?: string;
+  produto_valor_mensal?: number;
+  produto_parcelas?: number;
+  produto_matricula_isenta?: boolean;
+  produto_matricula_valor?: number;
+  produto_outros_custos?: AgendaEventCost[];
+  produto_valor?: number;
   exibir_produto_publico?: boolean;
   solicitar_local?: boolean;
   label_local?: string;
   local_opcoes?: string[];
+  responsavel_id?: string;
   status: AgendaEventStatus;
   agenda_publica_ativa?: boolean;
   motivo_indisponivel?: AgendaUnavailableReason;
@@ -80,6 +94,8 @@ export type AgendaBookingStatus = "CONFIRMADO" | "REALIZADO" | "CANCELADO" | "NO
 
 export type AgendaBookingOrigin = "PUBLICO" | "CRM_MANUAL";
 
+export type AgendaBookingAttendanceType = "NORMAL" | "ENCAIXE" | "AVULSO";
+
 export interface AgendaBooking {
   id_agendamento: string;
   protocolo: string;
@@ -96,6 +112,7 @@ export interface AgendaBooking {
   hora_inicio: string; // HH:mm
   hora_fim: string; // HH:mm
   status: AgendaBookingStatus;
+  tipo_atendimento?: AgendaBookingAttendanceType;
   origem?: AgendaBookingOrigin;
   meet_link?: string;
   calendar_link?: string;
@@ -170,6 +187,48 @@ export interface AgendaSlotAvailability {
   disponivel: boolean;
 }
 
+export interface AgendaAdminSlotInfo {
+  id_horario: string;
+  hora_inicio: string;
+  hora_fim: string;
+  capacidade: number;
+  ocupados: number;
+  vagas_restantes: number;
+  bloqueado: boolean;
+  lotado: boolean;
+  motivo_bloqueio?: string;
+}
+
+export type AgendaGoalType = "EVENTO" | "DINHEIRO" | "NUMERO" | "CUSTOM";
+
+export interface AgendaGoal {
+  id_meta: string;
+  responsavel_id: string; // 'GERAL' ou nome/id do usuário
+  titulo: string;
+  tipo: AgendaGoalType;
+  meta_alvo: number;
+  valor_manual?: number;
+  periodo: string; // YYYY-MM
+  criado_em: string;
+  atualizado_em?: string;
+  id_evento?: string;
+  meta_visitas?: number;
+  meta_leads?: number;
+  meta_conversao?: number;
+}
+
+export interface EventGoalMetrics {
+  visitas: number;
+  leadsCount: number;
+  agendamentosCount: number;
+  atendidosCount: number;
+  totalFunil: number;
+  ganhosFunil: number;
+  conversaoPct: number;
+  conversaoAtendidosPct: number;
+  taxaVisitaLeadPct: number;
+}
+
 export interface BookingSubmissionPayload {
   slug_evento: string;
   data: string;
@@ -180,6 +239,7 @@ export interface BookingSubmissionPayload {
   email: string;
   empresa?: string;
   local?: string;
+  aluno_ganhador?: string;
   respostas_customizadas: Record<string, string>;
   lp_id?: string;
   lp_title?: string;
@@ -197,6 +257,26 @@ export interface BookingSuccessResult {
   hora_fim: string;
   responsavel_nome: string;
   mensagem_confirmacao: string;
+  respostas?: Array<{ id_campo: string; label: string; valor: string }>;
+}
+
+export interface ManualBookingInput {
+  id_agendamento?: string;
+  id_evento: string;
+  id_lead?: string;
+  nome: string;
+  whatsapp: string;
+  email?: string;
+  local?: string;
+  aluno_ganhador?: string;
+  responsavel_nome?: string;
+  data_agendamento: string;
+  hora_inicio: string;
+  hora_fim?: string;
+  status?: AgendaBookingStatus;
+  tipo_atendimento?: AgendaBookingAttendanceType;
+  observacoes?: string;
+  waitlist_id?: string;
 }
 
 export interface WaitlistSubmissionPayload {
@@ -240,4 +320,5 @@ export interface AgendaCustomItem {
   criado_em: string;
   atualizado_em?: string;
 }
+
 

@@ -19,6 +19,7 @@ import {
   Check,
 } from "lucide-react";
 import { InlineEditableText } from "./InlineEditableText";
+import { toast } from "sonner";
 
 interface HeaderNavbarProps {
   config?: HeaderNavConfig;
@@ -103,7 +104,7 @@ export const HeaderNavbar: React.FC<HeaderNavbarProps> = ({
 
     // Validate size (up to 5MB)
     if (file.size > 5 * 1024 * 1024) {
-      alert("A imagem selecionada deve ter no máximo 5MB.");
+      toast.error("A imagem selecionada deve ter no máximo 5MB.");
       return;
     }
 

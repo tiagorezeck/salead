@@ -30,7 +30,8 @@ import {
   Key,
   Lock,
   Eye,
-  EyeOff
+  EyeOff,
+  Trash2
 } from "lucide-react";
 import {
   getDriveConfig,
@@ -43,12 +44,11 @@ import {
   downloadSpreadsheetAsXlsx,
   downloadJsonBackup,
   pushToGoogleDrive,
-  fetchFromGoogleDrive,
-  forceReadSpreadsheetFromDrive,
   getSpreadsheetExportUrl,
   setScriptSecuritySecret,
   type DriveConfig,
   type DriveFileInfo,
+  type DriveDataSummary,
 } from "@/services/googleDriveDatabaseService";
 import { cloudStore } from "@/services/cloudStorageService";
 import { SALEAD_GOOGLE_APPS_SCRIPT_CODE } from "@/lib/gdrive-apps-script-code";
@@ -82,6 +82,16 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
   const [activeTab, setActiveTab] = useState<"connection" | "checkpoints" | "script">("connection");
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResettingSystem, setIsResettingSystem] = useState(false);
+  const [confirmRestoreFile, setConfirmRestoreFile] = useState<string | null>(null);
+  const [existingDrivePrompt, setExistingDrivePrompt] = useState<{
+    url: string;
+    spreadsheetUrl?: string;
+    spreadsheetName?: string;
+    dataSummary: DriveDataSummary;
+  } | null>(null);
+  const [isApplyingExistingChoice, setIsApplyingExistingChoice] = useState(false);
 
   const data = useData();
 
@@ -93,6 +103,7 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
       setApiTokenInput(current.apiToken || "");
       setAutoSyncInput(current.autoSync ?? true);
       setTestResult(null);
+      setExistingDrivePrompt(null);
 
       if (current.webappUrl) {
         loadCheckpoints(current.webappUrl);
@@ -123,23 +134,34 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
 
     setIsTesting(true);
     setTestResult(null);
+    setExistingDrivePrompt(null);
     try {
       const cleanToken = apiTokenInput.trim();
       const res = await testDriveConnection(cleanUrl, cleanToken || undefined);
-      setTestResult({ 
-        success: res.success, 
+      setTestResult({
+        success: res.success,
         message: res.message,
         spreadsheetUrl: res.spreadsheetUrl,
-        spreadsheetName: res.spreadsheetName 
+        spreadsheetName: res.spreadsheetName,
       });
       if (res.success) {
-        toast.success("Conexão estabelecida com sucesso!", {
-          description: `Planilha pronta: ${res.spreadsheetName || 'SALEAD CRM DATABASE'}`
-        });
         setConfig(getDriveConfig());
         loadCheckpoints(cleanUrl);
-        // Lê os dados da planilha imediatamente
-        forceReadSpreadsheetFromDrive(cleanUrl).catch(() => {});
+        if (res.hasExistingData && res.dataSummary) {
+          setExistingDrivePrompt({
+            url: cleanUrl,
+            spreadsheetUrl: res.spreadsheetUrl,
+            spreadsheetName: res.spreadsheetName,
+            dataSummary: res.dataSummary,
+          });
+          toast.info("Drive já instalado com dados encontrados!", {
+            description: "Escolha gerar um Checkpoint e iniciar zerado (0 dados) ou carregar os dados existentes.",
+          });
+        } else {
+          toast.success("Conexão estabelecida! Planilha limpa (0 dados).", {
+            description: `Planilha pronta: ${res.spreadsheetName || "APP_DATABASE_SHEETS"}`,
+          });
+        }
       } else {
         toast.error("Falha ao conectar:", { description: res.message });
       }
@@ -163,36 +185,43 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
     const updated = saveDriveConfig({
       webappUrl: cleanUrl,
       apiToken: cleanToken || undefined,
-      autoSync: autoSyncInput
+      autoSync: autoSyncInput,
     });
     setConfig(updated);
 
     setIsTesting(true);
     setTestResult(null);
+    setExistingDrivePrompt(null);
     try {
       const res = await testDriveConnection(cleanUrl, cleanToken || undefined);
-      setTestResult({ 
-        success: res.success, 
+      setTestResult({
+        success: res.success,
         message: res.message,
         spreadsheetUrl: res.spreadsheetUrl,
-        spreadsheetName: res.spreadsheetName 
+        spreadsheetName: res.spreadsheetName,
       });
       if (res.success) {
-        toast.success("Conectado com o Google Drive!", {
-          description: `Planilha pronta: ${res.spreadsheetName || 'SALEAD CRM DATABASE'}`
-        });
         setConfig(getDriveConfig());
         loadCheckpoints(cleanUrl);
 
-        // LÊ IMEDIATAMENTE TODOS OS DADOS DA PLANILHA SHEETS E DRIVE (NÃO SOBRESCREVE A PLANILHA DO USUÁRIO)
-        try {
-          const remoteDb: any = await forceReadSpreadsheetFromDrive(cleanUrl);
-          const leadsCount = Array.isArray(remoteDb?.leads) ? remoteDb.leads.length : (Array.isArray(remoteDb?.data?.leads) ? remoteDb.data.leads.length : 0);
-          const pagesCount = Array.isArray(remoteDb?.landingPages) ? remoteDb.landingPages.length : (Array.isArray(remoteDb?.data?.landingPages) ? remoteDb.data.landingPages.length : 0);
-          if (leadsCount > 0 || pagesCount > 0) {
-            toast.success(`Sincronizados ${leadsCount} leads e ${pagesCount} páginas da nuvem!`);
-          }
-        } catch {}
+        if (res.hasExistingData && res.dataSummary) {
+          setExistingDrivePrompt({
+            url: cleanUrl,
+            spreadsheetUrl: res.spreadsheetUrl,
+            spreadsheetName: res.spreadsheetName,
+            dataSummary: res.dataSummary,
+          });
+          toast.info("Drive já contém dados cadastrados!", {
+            description: "Selecione abaixo se deseja gerar um Checkpoint e começar zerado ou carregar os dados existentes.",
+          });
+        } else {
+          // Nova instalação do Drive: garante início sempre zerado (0 dados) no Drive, Sheets e RAM
+          const zeroRes = await cloudStore.resetSystemToZero();
+          setConfig(getDriveConfig());
+          toast.success("Nova instalação conectada e iniciada com 0 dados!", {
+            description: `Planilha limpa pronta: ${zeroRes.spreadsheetName || res.spreadsheetName || "APP_DATABASE_SHEETS"}`,
+          });
+        }
       } else {
         toast.error("Falha ao conectar:", { description: res.message });
       }
@@ -202,6 +231,68 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
     } finally {
       setIsTesting(false);
     }
+  };
+
+  const handleChooseCheckpointAndZero = async () => {
+    setIsApplyingExistingChoice(true);
+    try {
+      const resetRes = await cloudStore.resetSystemToZero();
+      setExistingDrivePrompt(null);
+      setConfig(getDriveConfig());
+      const activeUrl = config.webappUrl || webappUrlInput.trim();
+      if (activeUrl) {
+        loadCheckpoints(activeUrl);
+      }
+      toast.success("Checkpoint gerado e sistema iniciado com 0 dados!", {
+        description: `Backup salvo em Backups/: ${resetRes.checkpointFileName}`,
+      });
+    } catch (err: any) {
+      toast.error(err?.message || "Erro ao gerar checkpoint e zerar sistema.");
+    } finally {
+      setIsApplyingExistingChoice(false);
+    }
+  };
+
+  const handleChooseKeepExistingData = async () => {
+    const activeUrl = existingDrivePrompt?.url || config.webappUrl || webappUrlInput.trim();
+    if (!activeUrl) return;
+    setIsApplyingExistingChoice(true);
+    try {
+      cloudStore.mutate((draft) => {
+        draft.deletedLpIds = [];
+      }, { skipPush: true });
+      const remoteDb = await cloudStore.pullNow(true);
+      const finalState = remoteDb || cloudStore.getState();
+      const leadsCount = Array.isArray(finalState?.leads) ? finalState.leads.length : 0;
+      const pagesCount = Array.isArray(finalState?.landingPages) ? finalState.landingPages.length : 0;
+      setExistingDrivePrompt(null);
+      setConfig(getDriveConfig());
+      toast.success("Dados existentes carregados do Google Drive!", {
+        description: `${leadsCount} lead(s) e ${pagesCount} Landing Page(s) sincronizados.`,
+      });
+    } catch (err: any) {
+      toast.error(err?.message || "Erro ao carregar dados do Google Drive.");
+    } finally {
+      setIsApplyingExistingChoice(false);
+    }
+  };
+
+  const handleDisconnectDrive = () => {
+    const nextCfg = saveDriveConfig({
+      webappUrl: "",
+      apiToken: "",
+      spreadsheetUrl: "",
+      spreadsheetId: "",
+      syncStatus: "offline",
+      connected: false,
+    });
+    setConfig(nextCfg);
+    setWebappUrlInput("");
+    setApiTokenInput("");
+    setTestResult(null);
+    setExistingDrivePrompt(null);
+    setCheckpoints([]);
+    toast.info("Google Drive desconectado deste painel.");
   };
 
   const handleSalvarSegredoNoScript = async () => {
@@ -264,72 +355,27 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
 
     setIsSyncingDown(true);
     try {
-      // 1. Limpa marcas de exclusão na nuvem/RAM para permitir reimportação limpa de tudo no Sheets
+      // 1. Limpa marcas de exclusão na RAM para permitir reimportação limpa de tudo no Sheets
       cloudStore.mutate((draft) => {
         draft.deletedLpIds = [];
       }, { skipPush: true });
 
-      // 2. Baixa todos os dados consolidados do Google Sheets + Drive via CloudEngine
-      await cloudStore.pullNow(true);
+      // 2. Baixa todos os dados autoritativos do Google Sheets + Drive (revelando ocultos e respeitando exclusões manuais)
+      const remoteData = await cloudStore.pullNow(true);
+      const syncErr = cloudStore.getStatus().lastError;
+      if (!remoteData && syncErr) {
+        throw new Error(syncErr);
+      }
+      const finalState = remoteData || cloudStore.getState();
+      const leadsCount = Array.isArray(finalState?.leads) ? finalState.leads.length : 0;
+      const pagesCount = Array.isArray(finalState?.landingPages) ? finalState.landingPages.length : 0;
 
-      // 3. Garante também a fusão com os leads capturados da API local do servidor
-      try {
-        const localLeadsRes = await fetch("/api/leads");
-        if (localLeadsRes.ok) {
-          const rawApi = await localLeadsRes.json();
-          const leadsFromApi = Array.isArray(rawApi) ? rawApi : (Array.isArray(rawApi?.leads) ? rawApi.leads : []);
-          if (leadsFromApi.length > 0) {
-            cloudStore.mutate((draft) => {
-              const existingLeads = Array.isArray(draft.leads) ? [...draft.leads] : [];
-              const ids = new Set(existingLeads.map((l: any) => l.id));
-              leadsFromApi.forEach((l: any) => {
-                if (!ids.has(l.id)) {
-                  existingLeads.push(l);
-                }
-              });
-              draft.leads = existingLeads;
-            }, { skipPush: true });
-          }
-        }
-      } catch {}
-
-      toast.success("Leitura completa do Google Sheets e Apps Script realizada com sucesso!", {
-        description: "Todos os dados da planilha foram atualizados em tempo real no sistema."
+      toast.success("Leitura completa do Google Sheets realizada com sucesso!", {
+        description: `Linhas ocultas liberadas e sincronizadas: ${leadsCount} lead(s) e ${pagesCount} LP(s).`
       });
       setConfig(getDriveConfig());
     } catch (err: any) {
       toast.error("Erro ao ler dados da planilha do Sheets: " + err.message);
-    } finally {
-      setIsSyncingDown(false);
-    }
-  };
-
-  const handleBaixarBancoRaiz = async () => {
-    const targetUrl = config.webappUrl || webappUrlInput.trim();
-    if (!targetUrl) {
-      toast.error("Conecte a URL do Google Apps Script antes de baixar o banco.");
-      return;
-    }
-
-    if (!confirm("Deseja baixar os dados mais recentes do Google Drive e atualizar sua tela?")) {
-      return;
-    }
-
-    setIsSyncingDown(true);
-    try {
-      const remoteData = await fetchFromGoogleDrive<any>(targetUrl);
-      if (remoteData) {
-        toast.success("Dados baixados com sucesso do Google Drive!", {
-          description: "Atualizando a visualização..."
-        });
-        setTimeout(() => {
-          window.location.reload();
-        }, 800);
-      } else {
-        toast.info("Nenhum dado encontrado no banco remoto do Drive.");
-      }
-    } catch (err: any) {
-      toast.error("Erro ao baixar dados do Drive: " + err.message);
     } finally {
       setIsSyncingDown(false);
     }
@@ -386,21 +432,37 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
   };
 
   const handleRestoreCheckpoint = async (fileName: string) => {
-    if (!confirm(`Deseja restaurar o banco de dados para o estado de "${fileName}"? Os dados atuais serão substituídos pelo snapshot.`)) {
-      return;
-    }
-
+    setConfirmRestoreFile(null);
     setIsRestoring(fileName);
     try {
       await restoreCheckpoint(config.webappUrl, fileName);
+      await cloudStore.pullNow(false, true);
       toast.success("Checkpoint restaurado com sucesso!", {
-        description: "Os dados foram atualizados no Google Drive e no sistema."
+        description: "Os dados foram atualizados no Google Drive, Sheets e no sistema."
       });
-      window.location.reload();
+      if (config.webappUrl) {
+        loadCheckpoints(config.webappUrl);
+      }
     } catch (err: any) {
       toast.error("Falha na restauração: " + err.message);
     } finally {
       setIsRestoring(null);
+    }
+  };
+
+  const handleConfirmResetSystem = async () => {
+    setIsResettingSystem(true);
+    try {
+      await data.resetData();
+      setConfirmResetOpen(false);
+      setConfig(getDriveConfig());
+      const activeUrl = config.webappUrl || webappUrlInput.trim();
+      if (activeUrl) {
+        loadCheckpoints(activeUrl);
+      }
+    } catch {
+    } finally {
+      setIsResettingSystem(false);
     }
   };
 
@@ -543,6 +605,15 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                       ? "AUTO-SYNC ATIVADO" 
                       : "SINCRONIZAÇÃO LOCAL"}
                   </span>
+                  {config.webappUrl && (
+                    <button
+                      type="button"
+                      onClick={handleDisconnectDrive}
+                      className="px-3 py-1.5 rounded-full text-[11px] font-bold border border-border bg-muted/60 hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 transition-colors cursor-pointer"
+                    >
+                      Desconectar
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -558,20 +629,24 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                       Abra as planilhas e tabelas do banco diretamente no Google.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (config.spreadsheetUrl) {
-                        window.open(config.spreadsheetUrl, "_blank", "noopener,noreferrer");
-                      } else {
-                        toast.error("Conecte a URL do Web App primeiro para gerar a planilha.");
-                      }
-                    }}
-                    disabled={!config.spreadsheetUrl}
-                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow transition-all disabled:opacity-50 cursor-pointer"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" /> ABRIR PLANILHA
-                  </button>
+                  {config.spreadsheetUrl ? (
+                    <a
+                      href={config.spreadsheetUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow transition-all cursor-pointer"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> ABRIR PLANILHA
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => toast.error("Conecte a URL do Web App primeiro para gerar a planilha.")}
+                      className="w-full py-2.5 px-3 rounded-xl bg-emerald-600/50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow opacity-60 cursor-pointer"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> ABRIR PLANILHA
+                    </button>
+                  )}
                 </div>
 
                 {/* 2. Restauração */}
@@ -766,6 +841,42 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                   </div>
                 </div>
 
+                {existingDrivePrompt && (
+                  <div className="p-4 rounded-2xl border-2 border-amber-500/50 bg-amber-500/10 space-y-3 shadow-md animate-in fade-in duration-200">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                      <div className="space-y-1 flex-1">
+                        <h4 className="font-bold text-xs uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                          Google Drive já instalado com dados existentes ({existingDrivePrompt.dataSummary.totalRecords} registros)
+                        </h4>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Encontramos dados gravados nesta planilha ({existingDrivePrompt.dataSummary.leads} leads, {existingDrivePrompt.dataSummary.landingPages} LPs, {existingDrivePrompt.dataSummary.surveys} pesquisas, {existingDrivePrompt.dataSummary.agendaEvents} eventos, {existingDrivePrompt.dataSummary.agendaBookings} agendamentos, {existingDrivePrompt.dataSummary.products} produtos). Escolha como deseja prosseguir:
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleChooseCheckpointAndZero}
+                        disabled={isApplyingExistingChoice}
+                        className="flex-1 py-2.5 px-4 rounded-xl bg-destructive hover:bg-destructive/90 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
+                      >
+                        {isApplyingExistingChoice ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                        Gerar Checkpoint e Começar Zerado (0 Dados)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleChooseKeepExistingData}
+                        disabled={isApplyingExistingChoice}
+                        className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
+                      >
+                        {isApplyingExistingChoice ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                        Carregar Dados Existentes
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {testResult && (
                   <div className={cn(
                     "p-4 rounded-xl text-xs border space-y-2 shadow-sm transition-all",
@@ -837,6 +948,59 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                   )}
                   {isSyncingDown ? "LENDO SHEETS..." : "FORÇAR LEITURA COMPLETA"}
                 </button>
+              </div>
+
+              {/* Card Resetar Sistema (Checkpoint + Zerar Planilha para 0 dados) */}
+              <div className="p-4 rounded-2xl border border-destructive/40 bg-destructive/5 space-y-3 shadow-sm">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="space-y-1 max-w-xl">
+                    <div className="flex items-center gap-2 text-destructive font-bold text-xs uppercase tracking-wider">
+                      <Trash2 className="h-4 w-4" />
+                      Resetar Sistema (Checkpoint + Planilha Zerada — 0 Dados)
+                    </div>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Cria um <strong>Checkpoint completo</strong> no Drive (snapshot JSON + cópia da planilha na pasta <code>Backups/</code>) e zera <strong>todas as abas da planilha e caches</strong> para começar do zero.
+                    </p>
+                  </div>
+                  {!confirmResetOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetOpen(true)}
+                      disabled={isResettingSystem}
+                      className="w-full sm:w-auto py-3 px-5 rounded-xl bg-destructive hover:bg-destructive/90 text-white font-bold text-xs flex items-center justify-center gap-2 shadow transition-all cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      RESETAR SISTEMA
+                    </button>
+                  )}
+                </div>
+
+                {confirmResetOpen && (
+                  <div className="p-3.5 rounded-xl bg-background border border-destructive/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <span className="text-xs font-semibold text-foreground">
+                      Confirmar geração do Checkpoint de segurança e limpeza total da planilha para 0 dados?
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetOpen(false)}
+                        disabled={isResettingSystem}
+                        className="px-3 py-1.5 rounded-lg bg-muted text-foreground text-xs font-bold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmResetSystem}
+                        disabled={isResettingSystem}
+                        className="px-4 py-1.5 rounded-lg bg-destructive text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {isResettingSystem && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                        {isResettingSystem ? "Zerando..." : "Sim, Gerar Checkpoint e Zerar"}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between">
@@ -932,14 +1096,34 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                       </div>
 
                       {!cp.isRoot && (
-                        <button
-                          type="button"
-                          onClick={() => handleRestoreCheckpoint(cp.name)}
-                          disabled={isRestoring === cp.name}
-                          className="px-3 py-1.5 bg-muted hover:bg-primary hover:text-primary-foreground rounded-lg text-[11px] font-bold border border-border transition-all cursor-pointer"
-                        >
-                          {isRestoring === cp.name ? "Restaurando..." : "Restaurar"}
-                        </button>
+                        confirmRestoreFile === cp.name ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRestoreFile(null)}
+                              className="px-2.5 py-1.5 bg-muted rounded-lg text-[11px] font-bold cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreCheckpoint(cp.name)}
+                              disabled={isRestoring === cp.name}
+                              className="px-2.5 py-1.5 bg-primary text-primary-foreground rounded-lg text-[11px] font-bold cursor-pointer"
+                            >
+                              {isRestoring === cp.name ? "Restaurando..." : "Confirmar"}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRestoreFile(cp.name)}
+                            disabled={isRestoring === cp.name}
+                            className="px-3 py-1.5 bg-muted hover:bg-primary hover:text-primary-foreground rounded-lg text-[11px] font-bold border border-border transition-all cursor-pointer"
+                          >
+                            {isRestoring === cp.name ? "Restaurando..." : "Restaurar"}
+                          </button>
+                        )
                       )}
                     </div>
                   ))

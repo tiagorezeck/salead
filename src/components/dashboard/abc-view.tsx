@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import { useData } from "@/hooks/use-data";
 import { formatCurrency, cn } from "@/lib/utils";
 import { isWithinInterval } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 import { 
   Package, Users, ChevronDown, ChevronRight, 
   Search, Maximize2, Filter, TrendingUp 
@@ -25,10 +26,12 @@ export function ABCView({ stats }: { stats: any }) {
     // VALIDAÇÃO DE DATA SEGURA
     if (!dateFilter.from || !dateFilter.to) return { items: [], totals: { A: [], B: [], C: [], totalRevenue: 0 } };
 
-    const wonLeads = leads.filter(l => 
-      isWithinInterval(new Date(l.createdAt), { start: dateFilter.from!, end: dateFilter.to! }) &&
-      (l.stage === "Ganho" || l.stage === "Recebimento")
-    );
+    const wonLeads = leads.filter(l => {
+      if (l.stage !== "Ganho" && l.stage !== "Recebimento") return false;
+      if (dateFilter.type === "all") return true;
+      const d = parseFlexibleDate(l.createdAt);
+      return d ? isWithinInterval(d, { start: dateFilter.from!, end: dateFilter.to! }) : false;
+    });
 
     const revenueMap: Record<string, number> = {};
     const nameMap: Record<string, string> = {};

@@ -131,6 +131,7 @@ function SettingsIndexPage() {
   const [empresaSubTab, setEmpresaSubTab] = useState<"dados" | "jornada" | "aparencia">("dados");
   const [newHoliday, setNewHoliday] = useState("");
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [confirmCalendarDisconnect, setConfirmCalendarDisconnect] = useState(false);
 
   useEffect(() => {
     const loadDrive = async () => {
@@ -151,11 +152,14 @@ function SettingsIndexPage() {
 
   const handleToggleCalendar = async () => {
     if (calendarConn.connected) {
-      if (confirm("Deseja desconectar sua conta do Google Agenda?")) {
-        disconnectGoogleCalendar();
-        setCalendarConn({ connected: false });
-        toast.info("Google Agenda desconectada.");
+      if (!confirmCalendarDisconnect) {
+        setConfirmCalendarDisconnect(true);
+        return;
       }
+      disconnectGoogleCalendar();
+      setCalendarConn({ connected: false });
+      setConfirmCalendarDisconnect(false);
+      toast.info("Google Agenda desconectada.");
     } else {
       setIsConnectingCalendar(true);
       try {
@@ -190,10 +194,9 @@ function SettingsIndexPage() {
     }
   };
 
-  const executeReset = () => {
-    resetData();
+  const executeReset = async () => {
     setShowResetConfirm(false);
-    toast.success("Sistema resetado.");
+    await resetData();
   };
 
   const getProviderName = () => {
@@ -851,14 +854,34 @@ function SettingsIndexPage() {
                 </div>
               </div>
 
-              <div className="mt-5 pt-4 border-t border-border flex items-center justify-between">
-                <span className="text-[11px] font-bold text-primary group-hover:underline">
-                  {isConnectingCalendar
-                    ? "Conectando..."
-                    : calendarConn.connected
-                    ? "Gerenciar / Desconectar Agenda"
-                    : "Conectar Google Agenda com OAuth"}
-                </span>
+              <div className="mt-5 pt-4 border-t border-border flex items-center justify-between gap-2">
+                {confirmCalendarDisconnect && calendarConn.connected ? (
+                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <span className="text-[11px] font-bold text-destructive">Desconectar agenda?</span>
+                    <button
+                      type="button"
+                      onClick={handleToggleCalendar}
+                      className="px-2.5 py-1 rounded-lg bg-destructive text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCalendarDisconnect(false)}
+                      className="px-2.5 py-1 rounded-lg bg-muted text-foreground text-[11px] font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-bold text-primary group-hover:underline">
+                    {isConnectingCalendar
+                      ? "Conectando..."
+                      : calendarConn.connected
+                      ? "Gerenciar / Desconectar Agenda"
+                      : "Conectar Google Agenda com OAuth"}
+                  </span>
+                )}
                 <span className="text-[11px] text-muted-foreground font-mono">Calendar API</span>
               </div>
             </div>
@@ -1112,12 +1135,14 @@ function SettingsIndexPage() {
       <AlertDialog open={showResetConfirm} onOpenChange={setShowResetConfirm}>
         <AlertDialogContent className="rounded-[2rem]">
           <AlertDialogHeader className="items-center text-center">
-            <AlertDialogTitle className="font-display text-2xl font-black text-destructive">LIMPEZA TOTAL</AlertDialogTitle>
-            <AlertDialogDescription>Tem certeza? Isso apagará leads, tarefas e históricos permanentemente.</AlertDialogDescription>
+            <AlertDialogTitle className="font-display text-2xl font-black text-destructive">RESETAR SISTEMA (CHECKPOINT + 0 DADOS)</AlertDialogTitle>
+            <AlertDialogDescription>
+              Um Checkpoint completo (JSON + cópia da planilha) será salvo em Backups e todas as abas da planilha e do sistema serão zeradas para começar do 0.
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction onClick={executeReset} className="bg-destructive text-white font-bold">SIM, APAGAR TUDO</AlertDialogAction>
+            <AlertDialogAction onClick={executeReset} className="bg-destructive text-white font-bold">GERAR CHECKPOINT E ZERAR</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -15,9 +15,7 @@ import {
   AlertCircle,
   Timer,
   X,
-  Clock,
-  FileSpreadsheet,
-  ExternalLink,
+  ArrowLeft,
 } from "lucide-react";
 import { useMemo, useState, useEffect } from "react";
 import { toast } from "sonner";
@@ -29,8 +27,12 @@ import { BookingsScheduleView, EventDetailModal } from "@/components/agenda/Book
 import { EventModal, type EventModalTab } from "@/components/agenda/EventModal";
 import { FormBuilderView } from "@/components/agenda/FormBuilderView";
 import { QRCodeModal } from "@/components/agenda/QRCodeModal";
+import { EventGoalsView } from "@/components/agenda/EventGoalsView";
+import { LinksQrCodesView } from "@/components/agenda/LinksQrCodesView";
+import { ProtocolAuditModal } from "@/components/agenda/ProtocolAuditModal";
+import { ManualBookingModal } from "@/components/agenda/ManualBookingModal";
 import { createStarterAgendaSeed } from "@/lib/agenda-seed";
-import type { AgendaBooking, AgendaEvent } from "@/types/agenda";
+import type { AgendaBooking, AgendaEvent, ManualBookingInput } from "@/types/agenda";
 import { cn } from "@/lib/utils";
 import { differenceInDays, parseISO, isBefore, startOfDay, isWithinInterval, format, isValid } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -54,6 +56,8 @@ type AgendaTabId =
   | "eventos"
   | "disponibilidade"
   | "formularios"
+  | "metas"
+  | "links"
   | "tarefas";
 
 export const Route = createFileRoute("/app/tasks")({
@@ -67,6 +71,8 @@ export const Route = createFileRoute("/app/tasks")({
       "eventos",
       "disponibilidade",
       "formularios",
+      "metas",
+      "links",
       "tarefas",
     ];
     const tab = validTabs.includes(normalized as AgendaTabId)
@@ -109,6 +115,7 @@ function TasksPage() {
     agendaFormResponses,
     agendaWaitlist,
     agendaCustomItems,
+    agendaGoals,
     saveAgendaEvent,
     deleteAgendaEvent,
     duplicateAgendaEvent,
@@ -118,6 +125,12 @@ function TasksPage() {
     updateAgendaBookingStatus,
     rescheduleAgendaBooking,
     deleteAgendaBooking,
+    createManualAgendaBooking,
+    editAgendaBookingDetails,
+    deleteAgendaWaitlistEntry,
+    saveAgendaGoal,
+    updateAgendaGoalManualValue,
+    deleteAgendaGoal,
     addAgendaCustomItem,
     updateAgendaCustomItem,
     toggleAgendaCustomItem,
@@ -131,11 +144,15 @@ function TasksPage() {
   const [selectedEventIdTarget, setSelectedEventIdTarget] = useState<string | undefined>(paramEventId);
   const [selectedBooking, setSelectedBooking] = useState<AgendaBooking | null>(null);
 
-  // Modals for Events
+  // Modals for Events, Manual Booking & Protocol Audit
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<AgendaEvent | null>(null);
   const [eventModalTab, setEventModalTab] = useState<EventModalTab>("geral");
   const [qrEvent, setQrEvent] = useState<AgendaEvent | null>(null);
+  const [protocolEvent, setProtocolEvent] = useState<AgendaEvent | null>(null);
+  const [manualBookingOpen, setManualBookingOpen] = useState(false);
+  const [manualBookingPrefill, setManualBookingPrefill] =
+    useState<Partial<ManualBookingInput> | null>(null);
 
   // Tarefas tab states
   const [filter, setFilter] = useState<"all" | "pending" | "done">("pending");
@@ -208,6 +225,11 @@ function TasksPage() {
     () => tasks.filter((t) => !t.done).length,
     [tasks]
   );
+
+  const openManualBooking = (prefill?: Partial<ManualBookingInput>) => {
+    setManualBookingPrefill(prefill || null);
+    setManualBookingOpen(true);
+  };
 
   if (!initialized) {
     return <div className="p-8 text-center text-sm text-muted-foreground">Sincronizando agenda...</div>;
@@ -288,51 +310,6 @@ function TasksPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab("disponibilidade")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap",
-              activeTab === "disponibilidade"
-                ? "border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400"
-                : "border-border bg-card text-foreground hover:bg-muted"
-            )}
-          >
-            <Clock className="h-3.5 w-3.5 text-orange-500" />
-            <span>Disponibilidade</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("formularios")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap",
-              activeTab === "formularios"
-                ? "border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400"
-                : "border-border bg-card text-foreground hover:bg-muted"
-            )}
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-500" />
-            <span>Formulários</span>
-          </button>
-
-          <a
-            href={
-              agendaEvents.find((e) => e.status === "PUBLICADO")?.slug
-                ? `/agendar/${encodeURIComponent(
-                    agendaEvents.find((e) => e.status === "PUBLICADO")!.slug
-                  )}`
-                : "/agendar"
-            }
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Abrir tela pública de agendamento (Dia -> Horário -> Questionário)"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted transition-colors whitespace-nowrap"
-          >
-            <ExternalLink className="h-3.5 w-3.5 text-blue-500" />
-            <span>Página Pública</span>
-          </a>
-
-          <button
-            type="button"
             onClick={() => {
               setNewTaskInitialDate(undefined);
               setShowNewTaskModal(true);
@@ -343,6 +320,22 @@ function TasksPage() {
           </button>
         </div>
       </div>
+
+      {(activeTab === "disponibilidade" ||
+        activeTab === "formularios" ||
+        activeTab === "metas" ||
+        activeTab === "links") && (
+        <div className="flex items-center justify-between gap-2 pb-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("eventos")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-muted px-3 py-1.5 text-xs font-semibold text-foreground transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Voltar para Eventos</span>
+          </button>
+        </div>
+      )}
 
       {/* Tab 1: Calendário Completo (Esquerda Mês/Ano + Direita Dia Selecionado) */}
       {activeTab === "calendario" && (
@@ -369,6 +362,9 @@ function TasksPage() {
               setEventModalTab("geral");
               setEventModalOpen(true);
             }}
+            onOpenManualBooking={(dateIso) =>
+              openManualBooking({ data_agendamento: dateIso })
+            }
             onOpenBookingsTab={() => setActiveTab("agendamentos")}
             onAddCustomItem={addAgendaCustomItem}
             onUpdateCustomItem={updateAgendaCustomItem}
@@ -378,10 +374,13 @@ function TasksPage() {
           <EventDetailModal
             booking={selectedBooking}
             events={agendaEvents}
+            schedules={agendaSchedules}
+            users={users}
             formResponses={agendaFormResponses}
             onClose={() => setSelectedBooking(null)}
             onUpdateStatus={updateAgendaBookingStatus}
             onReschedule={rescheduleAgendaBooking}
+            onEditDetails={editAgendaBookingDetails}
             onDeleteBooking={deleteAgendaBooking}
           />
         </>
@@ -392,6 +391,7 @@ function TasksPage() {
         <BookingsScheduleView
           bookings={agendaBookings}
           events={agendaEvents}
+          schedules={agendaSchedules}
           waitlist={agendaWaitlist}
           formResponses={agendaFormResponses}
           users={users}
@@ -402,7 +402,10 @@ function TasksPage() {
           onSelectBooking={setSelectedBooking}
           onUpdateStatus={updateAgendaBookingStatus}
           onReschedule={rescheduleAgendaBooking}
+          onEditDetails={editAgendaBookingDetails}
           onDeleteBooking={deleteAgendaBooking}
+          onOpenManualBooking={(prefill) => openManualBooking(prefill)}
+          onDeleteWaitlist={deleteAgendaWaitlistEntry}
         />
       )}
 
@@ -435,6 +438,11 @@ function TasksPage() {
             setActiveTab("disponibilidade");
           }}
           onOpenQRCode={(ev) => setQrEvent(ev)}
+          onOpenGoals={(ev) => {
+            setSelectedEventIdTarget(ev.id_evento);
+            setActiveTab("metas");
+          }}
+          onOpenProtocols={(ev) => setProtocolEvent(ev)}
           onDuplicateEvent={duplicateAgendaEvent}
           onDeleteEvent={deleteAgendaEvent}
           onToggleStatus={async (ev) => {
@@ -465,6 +473,8 @@ function TasksPage() {
           onToggleBlock={toggleAgendaBlock}
           onUpdateBookingStatus={updateAgendaBookingStatus}
           onUpdateSchedule={updateAgendaSchedule}
+          onOpenManualBooking={(prefill) => openManualBooking(prefill)}
+          onDeleteWaitlist={deleteAgendaWaitlistEntry}
           onSelectBooking={(bk) => {
             setSelectedBooking(bk);
             setActiveTab("agendamentos");
@@ -485,6 +495,35 @@ function TasksPage() {
             setEventModalTab("geral");
             setEventModalOpen(true);
           }}
+        />
+      )}
+
+      {/* Metas de Eventos & Gerais */}
+      {activeTab === "metas" && (
+        <EventGoalsView
+          goals={agendaGoals}
+          events={agendaEvents}
+          bookings={agendaBookings}
+          leads={leads}
+          users={users}
+          currentUser={currentUser}
+          isAdmin={isAdmin}
+          initialEventId={selectedEventIdTarget}
+          onSaveGoal={saveAgendaGoal}
+          onUpdateManualValue={updateAgendaGoalManualValue}
+          onDeleteGoal={deleteAgendaGoal}
+        />
+      )}
+
+      {/* Hub Centralizado de Links & QR Codes */}
+      {activeTab === "links" && (
+        <LinksQrCodesView
+          events={agendaEvents}
+          schedules={agendaSchedules}
+          blocks={agendaBlocks}
+          bookings={agendaBookings}
+          onOpenQRCode={(ev) => setQrEvent(ev)}
+          onUpdatePublicConfig={updateAgendaEventPublicConfig}
         />
       )}
 
@@ -631,6 +670,30 @@ function TasksPage() {
         onClose={() => setQrEvent(null)}
         evento={qrEvent}
         onUpdatePublicConfig={updateAgendaEventPublicConfig}
+      />
+
+      <ProtocolAuditModal
+        evento={protocolEvent}
+        bookings={agendaBookings}
+        formResponses={agendaFormResponses}
+        onClose={() => setProtocolEvent(null)}
+      />
+
+      <ManualBookingModal
+        isOpen={manualBookingOpen}
+        onClose={() => {
+          setManualBookingOpen(false);
+          setManualBookingPrefill(null);
+        }}
+        events={agendaEvents}
+        schedules={agendaSchedules}
+        blocks={agendaBlocks}
+        bookings={agendaBookings}
+        leads={leads}
+        users={users}
+        currentUserName={currentUser?.name}
+        prefill={manualBookingPrefill}
+        onSave={createManualAgendaBooking}
       />
 
       {(showNewTaskModal || editingTask) && (

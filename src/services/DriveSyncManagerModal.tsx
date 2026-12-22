@@ -8,8 +8,9 @@ import {
   testDriveConnection,
   pushToGoogleDrive,
   fetchFromGoogleDrive,
-  forceReadSpreadsheetFromDrive,
-  DriveFileInfo 
+  cleanWebAppUrl,
+  DriveFileInfo,
+  DriveDataSummary
 } from './googleDriveDatabaseService';
 import { cloudStore } from '@/services/cloudStorageService';
 import { 
@@ -32,7 +33,8 @@ import {
   Upload,
   Share2,
   Folder,
-  Zap
+  Zap,
+  Trash2
 } from 'lucide-react';
 import { SALEAD_GOOGLE_APPS_SCRIPT_CODE } from '@/lib/gdrive-apps-script-code';
 import { toast } from 'sonner';
@@ -63,6 +65,15 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
   const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | undefined>(undefined);
   const [syncingUp, setSyncingUp] = useState(false);
   const [syncingDown, setSyncingDown] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResettingSystem, setIsResettingSystem] = useState(false);
+  const [confirmPullRootOpen, setConfirmPullRootOpen] = useState(false);
+  const [confirmRestoreName, setConfirmRestoreName] = useState<string | null>(null);
+  const [existingDrivePrompt, setExistingDrivePrompt] = useState<{
+    url: string;
+    dataSummary: DriveDataSummary;
+  } | null>(null);
+  const [applyingChoice, setApplyingChoice] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -71,6 +82,7 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
       setApiToken(config.apiToken || '');
       setAutoSync(config.autoSync ?? true);
       setSpreadsheetUrl(config.spreadsheetUrl);
+      setExistingDrivePrompt(null);
       if (config.webappUrl) {
         carregarCheckpoints(config.webappUrl);
       }
@@ -90,18 +102,24 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
   };
 
   const handleTestarConexao = async () => {
-    if (!webappUrl.trim()) {
+    const cleanUrl = cleanWebAppUrl(webappUrl.trim());
+    if (!cleanUrl) {
       setStatusMessage({ text: 'Informe a URL do Web App primeiro.', type: 'error' });
       return;
     }
+    setWebappUrl(cleanUrl);
+    setExistingDrivePrompt(null);
     try {
       setTesting(true);
       setStatusMessage({ text: 'Testando conexão com o Google Apps Script...', type: 'info' });
-      const res = await testDriveConnection(webappUrl, apiToken.trim() || undefined);
+      const res = await testDriveConnection(cleanUrl, apiToken.trim() || undefined);
       if (res.success) {
         setStatusMessage({ text: res.message || 'Conexão ativa com sucesso no Google Drive!', type: 'success' });
         if (res.spreadsheetUrl) setSpreadsheetUrl(res.spreadsheetUrl);
-        carregarCheckpoints(webappUrl);
+        carregarCheckpoints(cleanUrl);
+        if (res.hasExistingData && res.dataSummary) {
+          setExistingDrivePrompt({ url: cleanUrl, dataSummary: res.dataSummary });
+        }
       } else {
         setStatusMessage({ text: res.message, type: 'error' });
       }
@@ -113,13 +131,85 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
   };
 
   const handleSalvarConfig = async () => {
-    if (!webappUrl.trim()) {
+    const cleanUrl = cleanWebAppUrl(webappUrl.trim());
+    if (!cleanUrl) {
       setStatusMessage({ text: 'Informe a URL do Apps Script primeiro.', type: 'error' });
       return;
     }
-    saveDriveConfig({ webappUrl, apiToken: apiToken.trim() || undefined, autoSync });
-    setStatusMessage({ text: 'Configuração salva com sucesso! Sincronização configurada.', type: 'success' });
-    carregarCheckpoints(webappUrl);
+    setWebappUrl(cleanUrl);
+    saveDriveConfig({ webappUrl: cleanUrl, apiToken: apiToken.trim() || undefined, autoSync });
+    setExistingDrivePrompt(null);
+    try {
+      setTesting(true);
+      setStatusMessage({ text: 'Validando Google Drive conectado...', type: 'info' });
+      const res = await testDriveConnection(cleanUrl, apiToken.trim() || undefined);
+      if (res.success) {
+        if (res.spreadsheetUrl) setSpreadsheetUrl(res.spreadsheetUrl);
+        carregarCheckpoints(cleanUrl);
+        if (res.hasExistingData && res.dataSummary) {
+          setExistingDrivePrompt({ url: cleanUrl, dataSummary: res.dataSummary });
+          setStatusMessage({
+            text: `Drive já instalado detectado (${res.dataSummary.totalRecords} registros). Escolha abaixo gerar Checkpoint + Zerar ou Carregar Dados.`,
+            type: 'info',
+          });
+        } else {
+          const resetRes = await cloudStore.resetSystemToZero();
+          onDataRestored(resetRes.db);
+          if (resetRes.spreadsheetUrl) setSpreadsheetUrl(resetRes.spreadsheetUrl);
+          setStatusMessage({
+            text: 'Nova instalação conectada! Sistema e planilha iniciados zerados (0 dados).',
+            type: 'success',
+          });
+          toast.success('Nova instalação conectada com 0 dados!');
+        }
+      } else {
+        setStatusMessage({ text: res.message, type: 'error' });
+      }
+    } catch (err: any) {
+      setStatusMessage({ text: 'Erro ao validar conexão: ' + err.message, type: 'error' });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleCheckpointAndZeroChoice = async () => {
+    try {
+      setApplyingChoice(true);
+      setStatusMessage({ text: 'Gerando checkpoint e iniciando sistema com 0 dados...', type: 'info' });
+      const res = await cloudStore.resetSystemToZero();
+      setExistingDrivePrompt(null);
+      onDataRestored(res.db);
+      if (res.spreadsheetUrl) setSpreadsheetUrl(res.spreadsheetUrl);
+      if (webappUrl.trim()) carregarCheckpoints(webappUrl.trim());
+      setStatusMessage({
+        text: `Checkpoint "${res.checkpointFileName}" salvo! Sistema iniciado com 0 dados.`,
+        type: 'success',
+      });
+      toast.success('Checkpoint gerado e sistema iniciado com 0 dados!');
+    } catch (err: any) {
+      setStatusMessage({ text: 'Erro ao gerar checkpoint e zerar: ' + err.message, type: 'error' });
+    } finally {
+      setApplyingChoice(false);
+    }
+  };
+
+  const handleKeepExistingChoice = async () => {
+    try {
+      setApplyingChoice(true);
+      cloudStore.mutate((draft) => {
+        draft.deletedLpIds = [];
+      }, { skipPush: true });
+      const remoteData = await cloudStore.pullNow(true);
+      const finalState = remoteData || cloudStore.getState();
+      setExistingDrivePrompt(null);
+      onDataRestored(finalState);
+      setStatusMessage({ text: 'Dados existentes do Google Drive carregados com sucesso!', type: 'success' });
+      toast.success('Dados existentes carregados com sucesso!');
+    } catch (err: any) {
+      setStatusMessage({ text: 'Erro ao carregar dados: ' + err.message, type: 'error' });
+    } finally {
+      setApplyingChoice(false);
+    }
   };
 
   const handleCriarCheckpoint = async () => {
@@ -169,35 +259,49 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
       }, { skipPush: true });
 
       const remoteData = await cloudStore.pullNow(true);
+      const syncErr = cloudStore.getStatus().lastError;
+      if (!remoteData && syncErr) {
+        throw new Error(syncErr);
+      }
+      const finalState = remoteData || cloudStore.getState();
 
-      // Mescla com a API local de leads
-      try {
-        const localLeadsRes = await fetch('/api/leads');
-        if (localLeadsRes.ok) {
-          const rawApi = await localLeadsRes.json();
-          const leadsFromApi = Array.isArray(rawApi) ? rawApi : (Array.isArray(rawApi?.leads) ? rawApi.leads : []);
-          if (leadsFromApi.length > 0) {
-            cloudStore.mutate((draft) => {
-              const existingLeads = Array.isArray(draft.leads) ? [...draft.leads] : [];
-              const ids = new Set(existingLeads.map((l: any) => l.id));
-              leadsFromApi.forEach((l: any) => {
-                if (!ids.has(l.id)) {
-                  existingLeads.push(l);
-                }
-              });
-              draft.leads = existingLeads;
-            }, { skipPush: true });
-          }
-        }
-      } catch {}
-
-      onDataRestored(remoteData || cloudStore.getState());
-      setStatusMessage({ text: 'Leitura completa do Google Sheets e Apps Script concluída com sucesso!', type: 'success' });
-      toast.success('Leitura completa realizada em tempo real!');
+      onDataRestored(finalState);
+      const leadsCount = Array.isArray(finalState?.leads) ? finalState.leads.length : 0;
+      const pagesCount = Array.isArray(finalState?.landingPages) ? finalState.landingPages.length : 0;
+      setStatusMessage({
+        text: `Linhas ocultas reveladas e Sheets sincronizado: ${leadsCount} lead(s) e ${pagesCount} LP(s) ativos.`,
+        type: 'success',
+      });
+      toast.success(`Leitura completa do Sheets concluída! (${leadsCount} leads • ${pagesCount} LPs)`);
     } catch (err: any) {
       setStatusMessage({ text: 'Erro ao ler dados da planilha: ' + err.message, type: 'error' });
+      toast.error('Erro ao ler dados da planilha: ' + err.message);
     } finally {
       setSyncingDown(false);
+    }
+  };
+
+  const handleResetarSistema = async () => {
+    try {
+      setIsResettingSystem(true);
+      setStatusMessage({ text: 'Gerando checkpoint completo (JSON + Planilha) e zerando o sistema...', type: 'info' });
+      const res = await cloudStore.resetSystemToZero();
+      setConfirmResetOpen(false);
+      onDataRestored(res.db);
+      if (res.spreadsheetUrl) setSpreadsheetUrl(res.spreadsheetUrl);
+      if (webappUrl.trim()) {
+        carregarCheckpoints(webappUrl.trim());
+      }
+      setStatusMessage({
+        text: `Checkpoint "${res.checkpointFileName}"${res.spreadsheetBackupName ? ` e cópia "${res.spreadsheetBackupName}"` : ''} salvos em Backups. Sistema zerado para 0 dados.`,
+        type: 'success',
+      });
+      toast.success(`Sistema zerado! Checkpoint "${res.checkpointFileName}" salvo em Backups.`);
+    } catch (err: any) {
+      setStatusMessage({ text: 'Erro ao resetar sistema: ' + (err?.message || 'Falha inesperada'), type: 'error' });
+      toast.error(err?.message || 'Erro ao resetar o sistema.');
+    } finally {
+      setIsResettingSystem(false);
     }
   };
 
@@ -206,10 +310,10 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
       setStatusMessage({ text: 'Informe a URL do Web App primeiro.', type: 'error' });
       return;
     }
-    if (!window.confirm('Deseja baixar os dados mais recentes do Google Drive?')) return;
+    setConfirmPullRootOpen(false);
     try {
       setSyncingDown(true);
-      const remoteData = await fetchFromGoogleDrive<any>(webappUrl.trim());
+      const remoteData = await fetchFromGoogleDrive<any>(webappUrl.trim(), true);
       if (remoteData) {
         onDataRestored(remoteData);
         setStatusMessage({ text: 'Banco raiz baixado com sucesso do Google Drive!', type: 'success' });
@@ -225,7 +329,7 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
   };
 
   const handleCopyShareLink = () => {
-    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const currentOrigin = typeof window !== "undefined" ? window.location.origin : '';
     let shareUrl = `${currentOrigin}/app/dashboard`;
     if (webappUrl.trim()) {
       shareUrl += `?drive_url=${encodeURIComponent(webappUrl.trim())}`;
@@ -237,7 +341,7 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
   };
 
   const handleRestaurar = async (fileName: string) => {
-    if (!window.confirm(`Deseja restaurar o ponto "${fileName}"? Os dados atuais da aplicação serão substituídos pelo snapshot.`)) return;
+    setConfirmRestoreName(null);
     try {
       setLoading(true);
       setStatusMessage({ text: `Restaurando dados do ponto "${fileName}"...`, type: 'info' });
@@ -444,17 +548,53 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
                 </div>
               )}
 
+              {existingDrivePrompt && (
+                <div className="p-3.5 rounded-2xl border-2 border-amber-500/50 bg-amber-500/10 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                    Drive já instalado com {existingDrivePrompt.dataSummary.totalRecords} registros ({existingDrivePrompt.dataSummary.leads} leads, {existingDrivePrompt.dataSummary.landingPages} LPs, {existingDrivePrompt.dataSummary.agendaEvents} eventos)
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCheckpointAndZeroChoice}
+                      disabled={applyingChoice}
+                      className="flex-1 py-2 px-3 rounded-xl bg-destructive hover:bg-destructive/90 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Gerar Checkpoint e Começar Zerado (0 Dados)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleKeepExistingChoice}
+                      disabled={applyingChoice}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Carregar Dados Existentes
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Ações e Controles de Sincronização */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleBaixarBancoRaiz}
-                  disabled={syncingDown || !webappUrl.trim()}
-                  className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm disabled:opacity-50"
-                >
-                  {syncingDown ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                  Baixar Banco Raiz do Drive
-                </button>
+                {confirmPullRootOpen ? (
+                  <div className="px-3 py-2 bg-indigo-500/10 border border-indigo-500/30 rounded-xl flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold">Baixar banco raiz?</span>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => setConfirmPullRootOpen(false)} className="px-2 py-1 rounded bg-muted text-[11px] font-bold cursor-pointer">Não</button>
+                      <button type="button" onClick={handleBaixarBancoRaiz} className="px-2.5 py-1 rounded bg-indigo-600 text-white text-[11px] font-bold cursor-pointer">Sim</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPullRootOpen(true)}
+                    disabled={syncingDown || !webappUrl.trim()}
+                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {syncingDown ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    Baixar Banco Raiz do Drive
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -517,6 +657,58 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
                 </button>
               </div>
 
+              {/* Card Resetar Sistema (Checkpoint + Zerar Planilha) */}
+              <div className="p-3.5 rounded-2xl border border-destructive/40 bg-destructive/5 space-y-2.5 shadow-xs">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-destructive font-bold text-xs">
+                      <Trash2 className="h-3.5 w-3.5" /> Resetar Sistema (Checkpoint + Planilha 0 Dados)
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Gera um Checkpoint completo (JSON + cópia da planilha em Backups/) e zera toda a planilha e o sistema.
+                    </p>
+                  </div>
+                  {!confirmResetOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetOpen(true)}
+                      disabled={isResettingSystem}
+                      className="w-full sm:w-auto px-4 py-2 bg-destructive hover:bg-destructive/90 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm disabled:opacity-50 shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Resetar Sistema
+                    </button>
+                  )}
+                </div>
+
+                {confirmResetOpen && (
+                  <div className="p-3 rounded-xl bg-background border border-destructive/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <span className="text-[11px] font-semibold">
+                      Confirmar geração de Checkpoint e limpeza total da planilha para 0 dados?
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetOpen(false)}
+                        disabled={isResettingSystem}
+                        className="px-2.5 py-1 rounded-lg bg-muted text-xs font-bold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleResetarSistema}
+                        disabled={isResettingSystem}
+                        className="px-3 py-1 rounded-lg bg-destructive text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        {isResettingSystem && <RefreshCw className="h-3 w-3 animate-spin" />}
+                        {isResettingSystem ? 'Zerando...' : 'Sim, Zerar Tudo'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Lista de Checkpoints */}
               <div className="space-y-3 pt-2">
                 <div className="flex items-center justify-between">
@@ -560,13 +752,32 @@ export const DriveSyncManagerModal: React.FC<DriveSyncManagerModalProps> = ({
                             {new Date(cp.lastUpdated).toLocaleString('pt-BR')} • {(cp.size / 1024).toFixed(1)} KB
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRestaurar(cp.name)}
-                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 shadow-xs"
-                        >
-                          Restaurar
-                        </button>
+                        {confirmRestoreName === cp.name ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRestoreName(null)}
+                              className="px-2.5 py-1.5 bg-muted rounded-lg text-xs font-bold cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRestaurar(cp.name)}
+                              className="px-3 py-1.5 bg-amber-600 text-white rounded-lg text-xs font-bold cursor-pointer"
+                            >
+                              Confirmar
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRestoreName(cp.name)}
+                            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 shadow-xs"
+                          >
+                            Restaurar
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

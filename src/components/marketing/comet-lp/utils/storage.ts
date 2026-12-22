@@ -104,7 +104,7 @@ export function loadSavedLandingPages(): LandingPage[] {
     }
 
     const results = Array.from(mergedMap.values());
-    if (results.length > 0) {
+    if (results.length > 0 || cloudStore.getStatus().loadedFromCloud) {
       return results;
     }
 

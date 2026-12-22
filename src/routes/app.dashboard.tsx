@@ -21,7 +21,8 @@ import {
   BarChart as ReBarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
   PieChart as RePie, Pie, Cell, AreaChart, Area, LineChart, Line, Legend
 } from 'recharts';
-import { isWithinInterval, isToday, isBefore, isSameDay, differenceInDays, subDays, format, startOfMonth, eachDayOfInterval } from "date-fns";
+import { isWithinInterval, isToday, isBefore, isSameDay, isSameMonth, differenceInDays, subDays, subMonths, format, startOfMonth, eachDayOfInterval, eachMonthOfInterval } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 import { ptBR } from "date-fns/locale";
 import { KPICard } from "@/components/dashboard/kpi-card";
 import { ABCView } from "@/components/dashboard/abc-view";
@@ -41,19 +42,24 @@ function DashboardPage() {
   const stats = useMemo(() => {
     if (!initialized || !dateFilter.from || !dateFilter.to) return null;
 
-    const leadsIn = leads.filter(l => isWithinInterval(new Date(l.createdAt), { 
-      start: dateFilter.from as Date, 
-      end: dateFilter.to as Date 
-    }));
+    const isAllPeriod = dateFilter.type === "all";
+    const inPeriod = (rawDate: any) => {
+      if (isAllPeriod) return true;
+      const d = parseFlexibleDate(rawDate);
+      if (!d) return false;
+      return isWithinInterval(d, {
+        start: dateFilter.from as Date,
+        end: dateFilter.to as Date,
+      });
+    };
+
+    const leadsIn = leads.filter(l => inPeriod(l.createdAt));
     
     const won = leadsIn.filter(l => l.stage === "Ganho" || l.stage === "Recebimento");
     const active = leadsIn.filter(l => l.stage !== "Perdido" && l.stage !== "Ganho");
     const lost = leadsIn.filter(l => l.stage === "Perdido");
 
-    const investmentsIn = marketingInvestments.filter(inv => {
-      const start = new Date(inv.start_date);
-      return isWithinInterval(start, { start: dateFilter.from as Date, end: dateFilter.to as Date });
-    });
+    const investmentsIn = marketingInvestments.filter(inv => inPeriod(inv.start_date));
 
     const totalInvested = investmentsIn.reduce((acc, curr) => acc + Number(curr.amount), 0);
 
@@ -80,19 +86,44 @@ function DashboardPage() {
     const conversion = leadsIn.length > 0 ? (won.length / leadsIn.length) * 100 : 0;
     const lossRate = leadsIn.length > 0 ? (lost.length / leadsIn.length) * 100 : 0;
 
-    const daysInPeriod = eachDayOfInterval({ start: dateFilter.from, end: dateFilter.to });
+    let chartStart = dateFilter.from;
+    if (isAllPeriod) {
+      const validDates = leadsIn
+        .map(l => parseFlexibleDate(l.wonAt || l.createdAt))
+        .filter((d): d is Date => Boolean(d));
+      chartStart = validDates.length > 0
+        ? new Date(Math.min(...validDates.map(d => d.getTime())))
+        : subMonths(new Date(), 5);
+    }
+    const spanDays = Math.max(1, differenceInDays(dateFilter.to, chartStart));
     let cumulativeRevenue = 0;
-    const performanceData = daysInPeriod.map(day => {
-      const daySales = won.filter(l => isSameDay(new Date(l.wonAt || l.createdAt), day));
-      cumulativeRevenue += daySales.reduce((s, l) => s + l.value, 0);
-      const dayTarget = metaGlobal / Math.max(daysInPeriod.length, 1);
-      const cumulativeTarget = (daysInPeriod.indexOf(day) + 1) * dayTarget;
-      return {
-        date: format(day, 'dd/MM'),
-        receita: cumulativeRevenue,
-        meta: Math.round(cumulativeTarget)
-      };
-    });
+    const performanceData = spanDays > 90
+      ? eachMonthOfInterval({ start: startOfMonth(chartStart), end: dateFilter.to }).map((month, idx, arr) => {
+          const monthSales = won.filter(l => {
+            const d = parseFlexibleDate(l.wonAt || l.createdAt);
+            return d ? isSameMonth(d, month) : false;
+          });
+          cumulativeRevenue += monthSales.reduce((s, l) => s + l.value, 0);
+          const monthTarget = metaGlobal / Math.max(arr.length, 1);
+          return {
+            date: format(month, 'MM/yy'),
+            receita: cumulativeRevenue,
+            meta: Math.round((idx + 1) * monthTarget)
+          };
+        })
+      : eachDayOfInterval({ start: chartStart, end: dateFilter.to }).map((day, idx, arr) => {
+          const daySales = won.filter(l => {
+            const d = parseFlexibleDate(l.wonAt || l.createdAt);
+            return d ? isSameDay(d, day) : false;
+          });
+          cumulativeRevenue += daySales.reduce((s, l) => s + l.value, 0);
+          const dayTarget = metaGlobal / Math.max(arr.length, 1);
+          return {
+            date: format(day, 'dd/MM'),
+            receita: cumulativeRevenue,
+            meta: Math.round((idx + 1) * dayTarget)
+          };
+        });
 
     const STAGES_ORDER = ["Leads", "Contato", "Qualificação", "Reunião", "Negociação", "Ganho"];
     const flowData = STAGES_ORDER.map(s => ({
@@ -101,8 +132,12 @@ function DashboardPage() {
     }));
 
     const getBusinessDays = (start: Date, end: Date) => {
+      const diff = differenceInDays(end, start);
+      if (diff > 365) {
+        return Math.max(1, Math.round((diff / 7) * Math.max(1, workingDays.length)));
+      }
       let count = 0;
-      let cur = new Date(start);
+      const cur = new Date(start);
       while (isBefore(cur, end) || isSameDay(cur, end)) {
         const day = cur.getDay();
         const dateStr = cur.toISOString().split('T')[0];
@@ -117,7 +152,7 @@ function DashboardPage() {
     const trendValue = passedDays > 0 ? (totalRevenue / passedDays) * totalDays : 0;
     const trendPct = metaGlobal > 0 ? (trendValue / metaGlobal) * 100 : 0;
 
-    const periodTasks = tasks.filter(t => isWithinInterval(new Date(t.due), { start: dateFilter.from!, end: dateFilter.to! }));
+    const periodTasks = tasks.filter(t => inPeriod(t.due));
     const taskRanking = users.map(u => ({
       name: u.name,
       count: periodTasks.filter(t => t.done && t.owners.includes(u.name)).length,
@@ -127,7 +162,13 @@ function DashboardPage() {
 
     const weeklyLeads = Array.from({ length: 7 }).map((_, i) => {
       const d = subDays(new Date(), 6 - i);
-      return { day: format(d, 'eee', { locale: ptBR }).toUpperCase(), count: leads.filter(l => isSameDay(new Date(l.createdAt), d)).length };
+      return {
+        day: format(d, 'eee', { locale: ptBR }).toUpperCase(),
+        count: leads.filter(l => {
+          const parsed = parseFlexibleDate(l.createdAt);
+          return parsed ? isSameDay(parsed, d) : false;
+        }).length
+      };
     });
 
     const productRanking = products.map(p => {
@@ -650,10 +691,12 @@ function PerformanceView({ stats }: { stats: any }) {
     if (!stats || !dateFilter.from || !dateFilter.to) return [];
 
     return users.map(user => {
-      const userLeads = leads.filter(l => 
-        l.owner === user.name && 
-        isWithinInterval(new Date(l.createdAt), { start: dateFilter.from!, end: dateFilter.to! })
-      );
+      const userLeads = leads.filter(l => {
+        if (l.owner !== user.name) return false;
+        if (dateFilter.type === "all") return true;
+        const d = parseFlexibleDate(l.createdAt);
+        return d ? isWithinInterval(d, { start: dateFilter.from!, end: dateFilter.to! }) : false;
+      });
       
       const wonLeads = userLeads.filter(l => l.stage === "Ganho" || l.stage === "Recebimento");
       const lostLeads = userLeads.filter(l => l.stage === "Perdido");

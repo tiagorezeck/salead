@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { startOfMonth, endOfMonth } from "date-fns";
+import { endOfDay } from "date-fns";
 import { parseFlexibleDate } from "@/lib/date-utils";
 import { toast } from "sonner";
 import { downloadDataFile } from "@/lib/data-portability";
@@ -47,7 +47,6 @@ import {
   deleteTaskFromDrive,
   deleteSurveyFromDrive,
   cleanDatabaseKeepOneInDrive,
-  createCheckpoint,
   saveSystemCheckpoint,
   formatCheckpointName,
   saveDriveConfig
@@ -70,12 +69,15 @@ import type {
   AgendaEvent,
   AgendaFormField,
   AgendaFormResponse,
+  AgendaGoal,
   AgendaSchedule,
   AgendaWaitlistEntry,
+  ManualBookingInput,
 } from "@/types/agenda";
 import {
   applyBookingRescheduleToDraft,
   applyBookingStatusUpdateToDraft,
+  applyManualBookingToDraft,
   deleteBookingFromDraft,
   generateRandomCode,
   slugifyText,
@@ -1730,7 +1732,13 @@ export function useData() {
 
       let result = Array.from(mergedMap.values()).filter(lp => !isDeleted(lp));
 
-      if (result.length === 0 && deletedIds.size === 0 && !cloudStore.getStatus().loadedFromCloud) {
+      if (
+        result.length === 0 &&
+        deletedIds.size === 0 &&
+        !cloudStore.getStatus().loadedFromCloud &&
+        !cloudDb.skipStarterSeeds &&
+        !cloudDb.systemResetZero
+      ) {
         result = getInitialAILandingPages().filter(lp => !isDeleted(lp));
       }
 
@@ -1869,7 +1877,11 @@ export function useData() {
   const surveys = asArray(useQuery({ 
     queryKey: ['surveys'], 
     queryFn: async () => { 
-      const cloudSurveys = cloudStore.getState().surveys || [];
+      const state = cloudStore.getState();
+      const cloudSurveys = state.surveys || [];
+      if (state.skipStarterSeeds || state.systemResetZero) {
+        return cloudSurveys;
+      }
       const map = new Map<string, Survey>();
       for (const s of DEFAULT_SURVEYS) {
         map.set(s.id, { ...s, questions: s.questions ? JSON.parse(JSON.stringify(s.questions)) : [] });
@@ -1935,6 +1947,10 @@ export function useData() {
 
   const playbooks = useMemo(() => {
     const dbPlaybooks = playbooksDb.map(p => ({ ...p }));
+    const state = cloudStore.getState();
+    if (state.skipStarterSeeds || state.systemResetZero) {
+      return dbPlaybooks;
+    }
     const filteredDb = dbPlaybooks.filter(db => !DEFAULT_PLAYBOOKS.some(def => def.id === db.id));
     return [...DEFAULT_PLAYBOOKS, ...filteredDb];
   }, [playbooksDb]);
@@ -2024,13 +2040,13 @@ export function useData() {
   const dateFilter = useQuery<DateFilter>({ 
     queryKey: ['dateFilter'], 
     queryFn: () => queryClient.getQueryData<DateFilter>(['dateFilter']) || { 
-      from: startOfMonth(new Date()), 
-      to: endOfMonth(new Date()), 
-      label: "Este mês", 
-      type: "thisMonth" 
+      from: new Date(2020, 0, 1), 
+      to: endOfDay(new Date()), 
+      label: "Todo o período", 
+      type: "all" 
     }, 
     staleTime: Infinity 
-  }).data ?? { from: startOfMonth(new Date()), to: endOfMonth(new Date()), label: "Este mês", type: "thisMonth" };
+  }).data ?? { from: new Date(2020, 0, 1), to: endOfDay(new Date()), label: "Todo o período", type: "all" };
 
   // 17. LEAD ROUTING CONFIG
   const leadRoutingConfigQuery = useQuery<LeadRoutingConfig>({
@@ -2090,6 +2106,11 @@ export function useData() {
   const agendaCustomItems = asArray(useQuery({
     queryKey: ['agenda_custom_items'],
     queryFn: async () => (cloudStore.getState().agendaCustomItems || []) as AgendaCustomItem[],
+  }).data);
+
+  const agendaGoals = asArray(useQuery({
+    queryKey: ['agenda_goals'],
+    queryFn: async () => (cloudStore.getState().agendaGoals || []) as AgendaGoal[],
   }).data);
 
 
@@ -2172,6 +2193,7 @@ export function useData() {
     agendaFormResponses,
     agendaWaitlist,
     agendaCustomItems,
+    agendaGoals,
     visibility, 
     slaThresholds, 
     dateFilter, 
@@ -2475,12 +2497,25 @@ export function useData() {
       let targetEmail = "";
       let targetPhone = "";
 
+      const currentCloud = cloudStore.getState();
+      const cloudTarget = [...(currentCloud.leads || []), ...(currentCloud.leads_landing_pages || [])].find(
+        (l: any) => l && (l.id === id || l["ID Lead"] === id)
+      );
+      if (cloudTarget) {
+        if (cloudTarget.email || cloudTarget["E-mail"]) {
+          targetEmail = String(cloudTarget.email || cloudTarget["E-mail"]).trim().toLowerCase();
+        }
+        if (cloudTarget.whatsapp || cloudTarget["WhatsApp"]) {
+          targetPhone = String(cloudTarget.whatsapp || cloudTarget["WhatsApp"]).replace(/\D/g, "");
+        }
+      }
+
       queryClient.setQueryData(['leads'], (old: any) => {
         if (!Array.isArray(old)) return old;
         const target = old.find((l: any) => l.id === id);
         if (target) {
-          if (target.email) targetEmail = target.email.trim().toLowerCase();
-          if (target.whatsapp) targetPhone = target.whatsapp.replace(/\D/g, "");
+          if (!targetEmail && target.email) targetEmail = target.email.trim().toLowerCase();
+          if (!targetPhone && target.whatsapp) targetPhone = target.whatsapp.replace(/\D/g, "");
         }
         return old.filter((lead: any) => {
           if (lead.id === id) return false;
@@ -2490,17 +2525,33 @@ export function useData() {
         });
       });
 
+      const keepLeadInDraft = (l: any) => {
+        if (!l) return false;
+        const lId = l.id || l["ID Lead"];
+        const lEmail = String(l.email || l["E-mail"] || l.Email || "").trim().toLowerCase();
+        const lPhone = String(l.whatsapp || l["WhatsApp"] || "").replace(/\D/g, "");
+        if (lId === id) return false;
+        if (targetEmail && lEmail === targetEmail) return false;
+        if (targetPhone && targetPhone.length >= 8 && lPhone === targetPhone) return false;
+        return true;
+      };
+
+      cloudStore.mutate((draft) => {
+        draft.leads = (draft.leads || []).filter(keepLeadInDraft);
+        draft.leads_landing_pages = (draft.leads_landing_pages || []).filter(keepLeadInDraft);
+      }, { skipPush: true });
+
       try {
-        fetch(`/api/leads/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
-        await deleteLeadFromDrive(id, targetEmail, targetPhone);
-        cloudStore.mutate((draft) => {
-          draft.leads = (draft.leads || []).filter((l: any) => {
-            if (l.id === id) return false;
-            if (targetEmail && l.email && l.email.trim().toLowerCase() === targetEmail) return false;
-            if (targetPhone && targetPhone.length >= 8 && l.whatsapp && l.whatsapp.replace(/\D/g, "") === targetPhone) return false;
-            return true;
-          });
-        }, { immediate: true });
+        const qs = new URLSearchParams();
+        if (targetEmail) qs.set("email", targetEmail);
+        if (targetPhone) qs.set("whatsapp", targetPhone);
+        const [driveDelRes] = await Promise.all([
+          deleteLeadFromDrive(id, targetEmail, targetPhone),
+          fetch(`/api/leads/${encodeURIComponent(id)}${qs.toString() ? `?${qs.toString()}` : ""}`, { method: "DELETE" }).catch(() => null),
+        ]);
+        if (!driveDelRes) {
+          await cloudStore.pushNow().catch(() => {});
+        }
       } catch (driveErr) {
         console.warn("Aviso ao remover lead na nuvem:", driveErr);
       }
@@ -2515,11 +2566,25 @@ export function useData() {
         return old.filter((l: any) => !idSet.has(l.id));
       });
 
+      const keepLeadBulk = (l: any) => l && !idSet.has(l.id) && !idSet.has(l["ID Lead"]);
+
+      cloudStore.mutate((draft) => {
+        draft.leads = (draft.leads || []).filter(keepLeadBulk);
+        draft.leads_landing_pages = (draft.leads_landing_pages || []).filter(keepLeadBulk);
+      }, { skipPush: true });
+
       try {
-        await deleteLeadFromDrive(ids);
-        cloudStore.mutate((draft) => {
-          draft.leads = (draft.leads || []).filter((l: any) => !idSet.has(l.id));
-        }, { immediate: true });
+        const [driveDelRes] = await Promise.all([
+          deleteLeadFromDrive(ids),
+          fetch("/api/leads/bulk-delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids }),
+          }).catch(() => null),
+        ]);
+        if (!driveDelRes) {
+          await cloudStore.pushNow().catch(() => {});
+        }
       } catch (driveErr) {
         console.warn("Aviso ao deletar leads em massa na nuvem:", driveErr);
       }
@@ -2916,6 +2981,135 @@ export function useData() {
       });
       queryClient.invalidateQueries({ queryKey: ['agenda_custom_items'] });
       toast.success("Compromisso removido.");
+    },
+
+    createManualAgendaBooking: async (input: ManualBookingInput) => {
+      let created: AgendaBooking | null = null;
+      await cloudStore.mutateAndSync((draft) => {
+        created = applyManualBookingToDraft(draft, input);
+      });
+      queryClient.invalidateQueries({ queryKey: ['agenda_bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['agenda_waitlist'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      return created;
+    },
+
+    editAgendaBookingDetails: async (
+      idAgendamento: string,
+      updates: {
+        data_agendamento?: string;
+        hora_inicio?: string;
+        hora_fim?: string;
+        status?: AgendaBookingStatus;
+        tipo_atendimento?: "NORMAL" | "ENCAIXE" | "AVULSO";
+        lead_local?: string;
+        aluno_ganhador?: string;
+        responsavel_nome?: string;
+        observacoes?: string;
+      }
+    ) => {
+      let updated: AgendaBooking | null = null;
+      await cloudStore.mutateAndSync((draft) => {
+        const list: AgendaBooking[] = Array.isArray(draft.agendaBookings) ? draft.agendaBookings : [];
+        const existing = list.find((b) => b.id_agendamento === idAgendamento);
+        if (!existing) throw new Error("Agendamento não encontrado.");
+        updated = applyManualBookingToDraft(draft, {
+          id_agendamento: existing.id_agendamento,
+          id_evento: existing.id_evento,
+          id_lead: existing.id_lead,
+          nome: existing.lead_nome || "Participante",
+          whatsapp: existing.lead_whatsapp || "",
+          email: existing.lead_email || "",
+          local: updates.lead_local !== undefined ? updates.lead_local : existing.lead_local,
+          aluno_ganhador: updates.aluno_ganhador !== undefined ? updates.aluno_ganhador : existing.aluno_ganhador,
+          responsavel_nome: updates.responsavel_nome !== undefined ? updates.responsavel_nome : existing.responsavel_nome,
+          data_agendamento: updates.data_agendamento || existing.data_agendamento,
+          hora_inicio: updates.hora_inicio || existing.hora_inicio,
+          hora_fim: updates.hora_fim || existing.hora_fim,
+          status: updates.status || existing.status,
+          tipo_atendimento: updates.tipo_atendimento || existing.tipo_atendimento || "NORMAL",
+          observacoes: updates.observacoes !== undefined ? updates.observacoes : existing.observacoes,
+        });
+      });
+      queryClient.invalidateQueries({ queryKey: ['agenda_bookings'] });
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+      toast.success("Agendamento atualizado com sucesso!");
+      return updated;
+    },
+
+    deleteAgendaWaitlistEntry: async (idEspera: string) => {
+      await cloudStore.mutateAndSync((draft) => {
+        draft.agendaWaitlist = (Array.isArray(draft.agendaWaitlist) ? draft.agendaWaitlist : []).filter(
+          (w: any) => w.id_espera !== idEspera
+        );
+      });
+      queryClient.invalidateQueries({ queryKey: ['agenda_waitlist'] });
+      toast.success("Registro removido da lista de espera.");
+    },
+
+    incrementAgendaEventVisit: async (idOrSlug: string) => {
+      const target = String(idOrSlug || "").trim().toLowerCase();
+      if (!target) return null;
+      let nextVisits: number | null = null;
+      cloudStore.mutate((draft) => {
+        draft.agendaEvents = (Array.isArray(draft.agendaEvents) ? draft.agendaEvents : []).map((ev: any) => {
+          if (
+            String(ev?.id_evento || "").toLowerCase() === target ||
+            String(ev?.slug || "").toLowerCase() === target
+          ) {
+            nextVisits = (Number(ev?.visitas) || 0) + 1;
+            return { ...ev, visitas: nextVisits, atualizado_em: new Date().toISOString() };
+          }
+          return ev;
+        });
+      });
+      if (typeof window !== "undefined") {
+        fetch(`/api/public/agenda/${encodeURIComponent(idOrSlug)}/visit`, { method: "POST" }).catch(() => {});
+      }
+      queryClient.invalidateQueries({ queryKey: ['agenda_events'] });
+      return nextVisits;
+    },
+
+    saveAgendaGoal: async (goal: AgendaGoal) => {
+      const nowIso = new Date().toISOString();
+      const saved: AgendaGoal = {
+        ...goal,
+        atualizado_em: nowIso,
+        criado_em: goal.criado_em || nowIso,
+      };
+      await cloudStore.mutateAndSync((draft) => {
+        const list: AgendaGoal[] = Array.isArray(draft.agendaGoals) ? [...draft.agendaGoals] : [];
+        const idx = list.findIndex((g) => g.id_meta === saved.id_meta);
+        if (idx >= 0) list[idx] = saved;
+        else list.unshift(saved);
+        draft.agendaGoals = list;
+      });
+      queryClient.invalidateQueries({ queryKey: ['agenda_goals'] });
+      toast.success("Meta salva com sucesso!");
+      return saved;
+    },
+
+    updateAgendaGoalManualValue: async (idMeta: string, valorManual: number) => {
+      const nowIso = new Date().toISOString();
+      await cloudStore.mutateAndSync((draft) => {
+        draft.agendaGoals = (Array.isArray(draft.agendaGoals) ? draft.agendaGoals : []).map((g: any) =>
+          g.id_meta === idMeta ? { ...g, valor_manual: valorManual, atualizado_em: nowIso } : g
+        );
+      });
+      queryClient.invalidateQueries({ queryKey: ['agenda_goals'] });
+      toast.success("Progresso atualizado!");
+    },
+
+    deleteAgendaGoal: async (idMeta: string) => {
+      await cloudStore.mutateAndSync((draft) => {
+        draft.agendaGoals = (Array.isArray(draft.agendaGoals) ? draft.agendaGoals : []).filter(
+          (g: any) => g.id_meta !== idMeta
+        );
+      });
+      queryClient.invalidateQueries({ queryKey: ['agenda_goals'] });
+      toast.success("Meta excluída.");
     },
 
     // PROFILES / USERS
@@ -3458,18 +3652,22 @@ export function useData() {
         if (target.slug) idsToMark.add(target.slug);
       }
 
-      idsToMark.forEach(identifier => {
-        if (identifier) addDeletedLandingPageId(identifier);
-      });
-
       const isTarget = (p: any) => p && (idsToMark.has(p.id) || (p.slug && idsToMark.has(p.slug)));
 
       cloudStore.mutate((draft) => {
+        draft.deletedLpIds = Array.from(new Set([...(draft.deletedLpIds || []), ...Array.from(idsToMark)]));
         draft.landingPages = (draft.landingPages || []).filter((p: any) => !isTarget(p));
         if (draft.activePreviewPage && isTarget(draft.activePreviewPage)) {
           draft.activePreviewPage = null;
         }
-      }, { immediate: true });
+        if (draft.lpAnalytics?.configsById) {
+          const nextCfg = { ...draft.lpAnalytics.configsById };
+          idsToMark.forEach((markId) => {
+            delete nextCfg[markId];
+          });
+          draft.lpAnalytics = { ...draft.lpAnalytics, configsById: nextCfg };
+        }
+      }, { skipPush: true });
 
       queryClient.setQueryData(['landing_pages'], (old: LandingPage[] | undefined) => {
         const list = Array.isArray(old) ? old : [];
@@ -3477,26 +3675,28 @@ export function useData() {
       });
 
       try {
-        fetch(`/api/landing-pages/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
-        if (target?.id && target.id !== id) {
-          fetch(`/api/landing-pages/${encodeURIComponent(target.id)}`, { method: "DELETE" }).catch(() => {});
-        }
-      } catch {}
-
-      try {
         const targetTitle = target?.title || target?.name || "";
         const targetSlug = target?.slug || "";
-        await deleteLandingPageFromDrive(Array.from(idsToMark), targetSlug, targetTitle);
+        const serverDeletes: Promise<any>[] = [
+          fetch(`/api/landing-pages/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {}),
+          fetch(`/api/pages/preview/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {}),
+        ];
+        if (target?.id && target.id !== id) {
+          serverDeletes.push(
+            fetch(`/api/landing-pages/${encodeURIComponent(target.id)}`, { method: "DELETE" }).catch(() => {}),
+            fetch(`/api/pages/preview/${encodeURIComponent(target.id)}`, { method: "DELETE" }).catch(() => {})
+          );
+        }
+        const [driveDelRes] = await Promise.all([
+          deleteLandingPageFromDrive(Array.from(idsToMark), targetSlug, targetTitle),
+          ...serverDeletes,
+        ]);
+        if (!driveDelRes) {
+          await cloudStore.pushNow().catch(() => {});
+        }
       } catch (driveErr) {
         console.warn("Aviso ao remover LP do Google Drive:", driveErr);
       }
-
-      try {
-        fetch(`/api/pages/preview/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
-        if (target?.id && target.id !== id) {
-          fetch(`/api/pages/preview/${encodeURIComponent(target.id)}`, { method: "DELETE" }).catch(() => {});
-        }
-      } catch {}
 
       toast.success("Landing Page excluída com sucesso.");
       invalidate('landing_pages');
@@ -3505,14 +3705,21 @@ export function useData() {
 
     deleteMultipleLandingPages: async (ids: string[]) => {
       if (!Array.isArray(ids) || ids.length === 0) return;
-      for (const id of ids) {
-        addDeletedLandingPageId(id);
-      }
-
       const idsSet = new Set(ids);
       cloudStore.mutate((draft) => {
+        draft.deletedLpIds = Array.from(new Set([...(draft.deletedLpIds || []), ...ids]));
         draft.landingPages = (draft.landingPages || []).filter((p: any) => !idsSet.has(p.id) && !idsSet.has(p.slug || ""));
-      }, { immediate: true });
+        if (draft.activePreviewPage && (idsSet.has(draft.activePreviewPage.id) || idsSet.has(draft.activePreviewPage.slug || ""))) {
+          draft.activePreviewPage = null;
+        }
+        if (draft.lpAnalytics?.configsById) {
+          const nextCfg = { ...draft.lpAnalytics.configsById };
+          ids.forEach((markId) => {
+            delete nextCfg[markId];
+          });
+          draft.lpAnalytics = { ...draft.lpAnalytics, configsById: nextCfg };
+        }
+      }, { skipPush: true });
 
       queryClient.setQueryData(['landing_pages'], (old: LandingPage[] | undefined) => {
         const list = Array.isArray(old) ? old : [];
@@ -3520,12 +3727,17 @@ export function useData() {
       });
 
       try {
-        fetch('/api/landing-pages/bulk-delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ids }),
-        }).catch(() => {});
-        await deleteLandingPageFromDrive(ids);
+        const [driveDelRes] = await Promise.all([
+          deleteLandingPageFromDrive(ids),
+          fetch('/api/landing-pages/bulk-delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids }),
+          }).catch(() => {}),
+        ]);
+        if (!driveDelRes) {
+          await cloudStore.pushNow().catch(() => {});
+        }
       } catch (driveErr) {
         console.warn("Aviso ao remover LPs em massa no Google Drive:", driveErr);
       }
@@ -4930,38 +5142,24 @@ export function useData() {
 
     resetData: async () => {
       const activeSessionUser = getCurrentUser();
-      const userRole = currentUser?.role || activeSessionUser?.role;
-      if (userRole !== "Admin Geral") {
-        toast.error("Acesso Negado: Apenas o Administrador Geral pode resetar o banco de dados!");
+      const userRole = String(currentUser?.role || activeSessionUser?.role || "").trim();
+      const userEmail = String(currentUser?.email || activeSessionUser?.email || "").trim().toLowerCase();
+      const isAuthorizedAdmin =
+        userRole === "Admin Geral" ||
+        userRole === "Admin" ||
+        userRole === "Head of Sales" ||
+        userEmail === "tiagorezeck@hotmail.com" ||
+        userEmail === "sistemascomet@gmail.com";
+
+      if (!isAuthorizedAdmin) {
+        toast.error("Acesso Negado: Apenas administradores podem executar o Reset Total do Sistema!");
         return;
       }
 
-      const toastId = toast.loading("Criando checkpoint e executando limpeza do banco...");
+      const toastId = toast.loading("Gerando checkpoint completo (JSON + Planilha) e zerando todo o sistema...");
 
-      // 0. CRIAR CHECKPOINT COMPLETO ANTES DA LIMPEZA
       try {
-        const fullBackup = {
-          version: "3.0.0",
-          type: "pre_reset_checkpoint",
-          exportedAt: new Date().toISOString(),
-          company,
-          visibility,
-          slaThresholds,
-          workingDays,
-          holidays,
-          funnelTypes,
-          leads,
-          tasks,
-          products,
-          playbooks,
-          objections,
-          landingPages,
-          surveys,
-          automations,
-          marketingInvestments,
-          pipelines
-        };
-
+        const snapshotBeforeReset = JSON.parse(JSON.stringify(cloudStore.getState()));
         const now = new Date();
         const checkpointName = formatCheckpointName(now);
 
@@ -4970,71 +5168,29 @@ export function useData() {
           name: checkpointName,
           timestamp: now.toISOString(),
           leadsCount: leads.length,
-          data: fullBackup
+          data: {
+            version: "3.5.0",
+            type: "pre_reset_checkpoint",
+            exportedAt: now.toISOString(),
+            ...snapshotBeforeReset,
+          },
         });
 
-        const driveCfg = getDriveConfig();
-        if (driveCfg && driveCfg.webappUrl) {
-          try {
-            await createCheckpoint(driveCfg.webappUrl, fullBackup);
-          } catch (driveErr) {
-            console.warn("Aviso ao salvar checkpoint no Google Drive:", driveErr);
-          }
-        }
-      } catch (cpErr) {
-        console.warn("Aviso na criação do checkpoint pré-reset:", cpErr);
-      }
+        const result = await cloudStore.resetSystemToZero();
 
-      // 1. Limpeza na nuvem e RAM (Base de Leads 100% preservada, zero localStorage)
-      try {
-        purgeLegacyBusinessLocalStorage();
-
-        cloudStore.mutate((draft) => {
-          draft.tasks = [];
-          draft.surveys = [];
-          draft.surveyResponses = [];
-          draft.landingPages = [];
-          draft.deletedLpIds = [];
-          draft.activePreviewPage = null;
-          draft.marketingInvestments = [];
-          draft.products = [];
-          draft.objections = [];
-          draft.handoffRules = [];
-          draft.stageWorkflows = [];
-          draft.pipelines = DEFAULT_PIPELINES;
-          draft.playbooks = DEFAULT_PLAYBOOKS;
-          draft.automations = [
-            {
-              id: 1,
-              name: "SLA: Alerta de Inatividade (24h)",
-              category: "SLA",
-              trigger_event: "lead.sla_breach",
-              priority: "alta",
-              active: true,
-              action_type: "notify",
-              action_config: { message: "Atenção! Um lead entrou em zona de alerta por falta de interação." }
-            },
-            {
-              id: 2,
-              name: "Tarefa: Primeiro Contato Inbound",
-              category: "Vendas",
-              trigger_event: "lead.created",
-              priority: "urgente",
-              active: true,
-              action_type: "create_task",
-              action_config: { title: "Realizar primeiro contato via WhatsApp (Lead Novo)" }
-            }
-          ];
-        }, { immediate: true });
-
-        await cloudStore.pushNow().catch(() => {});
+        queryClient.invalidateQueries();
+        toast.dismiss(toastId);
+        toast.success(
+          `Sistema zerado com sucesso! Checkpoint "${result.checkpointFileName}"${
+            result.spreadsheetBackupName ? ` e cópia da planilha "${result.spreadsheetBackupName}"` : ""
+          } salvos em Backups. Tudo pronto para começar do 0.`
+        );
+        return result;
       } catch (err: any) {
-        console.warn("Aviso no reset dos dados:", err);
+        toast.dismiss(toastId);
+        toast.error(err?.message || "Erro ao resetar o sistema para 0 dados.");
+        throw err;
       }
-
-      queryClient.invalidateQueries();
-      toast.dismiss(toastId);
-      toast.success("Banco de dados resetado com sucesso! Checkpoint criado e Base de Leads 100% preservada.");
     }
   };
 }

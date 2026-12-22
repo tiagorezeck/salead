@@ -17,6 +17,7 @@ import {
     AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
 } from 'recharts';
 import { isWithinInterval } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 
 export const Route = createFileRoute("/app/performance")({ component: PerformancePage });
 
@@ -53,11 +54,14 @@ function PerformancePage() {
     // VALIDAÇÃO DE DATA SEGURA
     if (!initialized || !hasData || !dateFilter.from || !dateFilter.to) return [];
     
+    const isAllPeriod = dateFilter.type === "all";
     return team.map(member => {
       const wonLeads = leads.filter(l => {
         if (l.owner !== member.name) return false;
         if (l.stage !== "Ganho" && l.stage !== "Recebimento") return false;
-        const compareDate = l.wonAt ? new Date(l.wonAt) : new Date(l.createdAt);
+        if (isAllPeriod) return true;
+        const compareDate = parseFlexibleDate(l.wonAt || l.createdAt);
+        if (!compareDate) return false;
         return isWithinInterval(compareDate, { 
           start: dateFilter.from as Date, 
           end: dateFilter.to as Date 
@@ -65,13 +69,15 @@ function PerformancePage() {
       });
 
       const revenue = wonLeads.reduce((acc, curr) => acc + curr.value, 0);
-      const periodLeads = leads.filter(l => 
-        l.owner === member.name && 
-        isWithinInterval(new Date(l.createdAt), { 
+      const periodLeads = leads.filter(l => {
+        if (l.owner !== member.name) return false;
+        if (isAllPeriod) return true;
+        const d = parseFlexibleDate(l.createdAt);
+        return d ? isWithinInterval(d, { 
           start: dateFilter.from as Date, 
           end: dateFilter.to as Date 
-        })
-      );
+        }) : false;
+      });
       
       const conv = periodLeads.length > 0 ? (wonLeads.length / periodLeads.length) * 100 : 0;
       const icp = calculateICP(member, leads, tasks, 1, 1);

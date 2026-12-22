@@ -14,6 +14,8 @@ import {
   Save,
   X,
   UserX,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import type {
   AgendaBlock,
@@ -22,13 +24,18 @@ import type {
   AgendaEvent,
   AgendaSchedule,
   AgendaWaitlistEntry,
+  ManualBookingInput,
 } from "@/types/agenda";
 import {
   buildPublicAgendaPath,
   buildWhatsAppLink,
+  computeEventPricingSummary,
   formatDateBR,
+  getAdminSlotsForEventDate,
   getEventSlotsForDate,
   getWeekdayKey,
+  normalizeIsoDate,
+  normalizeTimeHHMM,
 } from "@/lib/agenda-engine";
 import { cloudStore } from "@/services/cloudStorageService";
 import { cn } from "@/lib/utils";
@@ -40,7 +47,7 @@ interface AvailabilityManagerViewProps {
   blocks: AgendaBlock[];
   bookings: AgendaBooking[];
   waitlist: AgendaWaitlistEntry[];
-  products?: Array<{ id: string; name: string; salePrice?: number }>;
+  products?: Array<{ id: string; name: string; salePrice?: number; installments?: number }>;
   initialEventId?: string;
   onToggleBlock: (
     idEvento: string,
@@ -55,6 +62,8 @@ interface AvailabilityManagerViewProps {
   ) => Promise<any>;
   onUpdateSchedule?: (idHorario: string, updates: Partial<AgendaSchedule>) => Promise<any>;
   onSelectBooking?: (booking: AgendaBooking) => void;
+  onOpenManualBooking?: (prefill: Partial<ManualBookingInput>) => void;
+  onDeleteWaitlist?: (idEspera: string) => Promise<any>;
 }
 
 function getLocalTodayIso(): string {
@@ -77,12 +86,15 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
   onUpdateBookingStatus,
   onUpdateSchedule,
   onSelectBooking,
+  onOpenManualBooking,
+  onDeleteWaitlist,
 }) => {
   const [selectedEventId, setSelectedEventId] = useState<string>(
     initialEventId || events[0]?.id_evento || ""
   );
   const [selectedDate, setSelectedDate] = useState<string>(getLocalTodayIso());
   const [blockReason, setBlockReason] = useState<string>("");
+  const [confirmDeleteWaitId, setConfirmDeleteWaitId] = useState<string | null>(null);
 
   // Inline slot edit (horário + vagas)
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
@@ -115,6 +127,11 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
     return products.find((p) => p.id === eventoAtual.product_id) || null;
   }, [eventoAtual, products]);
 
+  const pricingSummary = useMemo(() => {
+    if (!eventoAtual) return null;
+    return computeEventPricingSummary(eventoAtual, linkedProduct || undefined);
+  }, [eventoAtual, linkedProduct]);
+
   const quickDates = useMemo(() => {
     const out: Array<{ iso: string; label: string; weekday: string }> = [];
     const base = new Date();
@@ -136,33 +153,51 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
 
   const dayAllBlock = useMemo(() => {
     if (!selectedEventId) return undefined;
+    const dateNorm = normalizeIsoDate(selectedDate) || selectedDate;
     return blocks.find(
       (b) =>
         (b.id_evento === "*" || b.id_evento === selectedEventId) &&
-        b.data === selectedDate &&
+        (normalizeIsoDate(b.data) || b.data) === dateNorm &&
         b.hora_inicio === "ALL_DAY"
     );
   }, [blocks, selectedEventId, selectedDate]);
 
-  const slots = useMemo(() => {
+  const adminSlots = useMemo(() => {
     if (!selectedEventId || !selectedDate) return [];
     const db = cloudStore.getState();
-    return getEventSlotsForDate(
-      {
-        agendaEvents: events.length ? events : db.agendaEvents,
-        agendaSchedules: schedules.length ? schedules : db.agendaSchedules,
-        agendaBlocks: blocks,
-        agendaBookings: bookings,
-      },
-      selectedEventId,
-      selectedDate
-    );
+    const state = {
+      agendaEvents: events.length ? events : db.agendaEvents,
+      agendaSchedules: schedules.length ? schedules : db.agendaSchedules,
+      agendaBlocks: blocks,
+      agendaBookings: bookings,
+    };
+    const publicSlots = getEventSlotsForDate(state, selectedEventId, selectedDate);
+    const adminList = getAdminSlotsForEventDate(state, selectedEventId, selectedDate);
+    return adminList.map((a) => {
+      const pub = publicSlots.find((p) => p.id_horario === a.id_horario || p.hora_inicio === a.hora_inicio);
+      return {
+        ...a,
+        capacidade_total: a.capacidade,
+        agendamentos_confirmados: a.ocupados,
+        publicBloqueado: Boolean(pub?.bloqueado),
+        publicMotivo: pub?.motivo_bloqueio,
+      };
+    });
   }, [events, schedules, blocks, bookings, selectedEventId, selectedDate]);
 
   const dayBookings = useMemo(() => {
+    const dateNorm = normalizeIsoDate(selectedDate) || selectedDate;
     return bookings
-      .filter((b) => b.id_evento === selectedEventId && b.data_agendamento === selectedDate)
-      .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+      .filter(
+        (b) =>
+          b.id_evento === selectedEventId &&
+          (normalizeIsoDate(b.data_agendamento) || b.data_agendamento) === dateNorm
+      )
+      .sort((a, b) =>
+        (normalizeTimeHHMM(a.hora_inicio) || a.hora_inicio).localeCompare(
+          normalizeTimeHHMM(b.hora_inicio) || b.hora_inicio
+        )
+      );
   }, [bookings, selectedEventId, selectedDate]);
 
   const eventWaitlist = useMemo(
@@ -323,15 +358,13 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                       : (eventoAtual.dias_semana || []).join(", ") || "SEG - SEX"}
                   </span>
                 </div>
-                {linkedProduct && (
+                {pricingSummary && (pricingSummary.nomeProduto || pricingSummary.valorFinal > 0) && (
                   <div className="flex items-center justify-between gap-2">
                     <span>Produto / Valor:</span>
-                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 text-right truncate">
-                      {linkedProduct.name}
-                      {Number(linkedProduct.salePrice || 0) > 0
-                        ? ` · R$ ${Number(linkedProduct.salePrice).toLocaleString("pt-BR", {
-                            minimumFractionDigits: 2,
-                          })}`
+                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 text-right truncate tabular-nums">
+                      {pricingSummary.nomeProduto || "Investimento"}
+                      {pricingSummary.valorFinal > 0
+                        ? ` · ${pricingSummary.valorFormatado}`
                         : ""}
                     </span>
                   </div>
@@ -389,25 +422,25 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                     Horários para {formatDateBR(selectedDate)} ({getWeekdayKey(selectedDate)})
                   </h3>
                 </div>
-                <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono">
-                  {slots.length} horário{slots.length !== 1 ? "s" : ""} cadastrado
-                  {slots.length !== 1 ? "s" : ""}
+                <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
+                  {adminSlots.length} horário{adminSlots.length !== 1 ? "s" : ""} cadastrado
+                  {adminSlots.length !== 1 ? "s" : ""}
                 </span>
               </div>
 
-              {slots.length === 0 ? (
+              {adminSlots.length === 0 ? (
                 <div className="p-8 text-center bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl">
                   <Calendar className="w-8 h-8 text-neutral-400 mx-auto mb-2" />
                   <p className="text-xs text-neutral-700 dark:text-neutral-300 font-medium">
                     Nenhum horário cadastrado para este dia da semana.
                   </p>
                   <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1">
-                    Verifique os dias aplicáveis configurados na edição do evento.
+                    Verifique os dias aplicáveis configurados na edição do evento ou lance um horário avulso.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {slots.map((slot) => {
+                  {adminSlots.map((slot) => {
                     const esgotado = slot.vagas_restantes <= 0 && !slot.bloqueado;
                     const percentual =
                       slot.capacidade_total > 0
@@ -416,11 +449,12 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                           )
                         : 0;
                     const isEditing = editingSlotId === slot.id_horario;
+                    const dateNorm = normalizeIsoDate(selectedDate) || selectedDate;
                     const slotSpecificBlock = blocks.find(
                       (b) =>
                         (b.id_evento === "*" || b.id_evento === selectedEventId) &&
-                        b.data === selectedDate &&
-                        b.hora_inicio === slot.hora_inicio
+                        (normalizeIsoDate(b.data) || b.data) === dateNorm &&
+                        (normalizeTimeHHMM(b.hora_inicio) || b.hora_inicio) === slot.hora_inicio
                     );
 
                     return (
@@ -439,7 +473,7 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                           {/* Horário & Status + Barra */}
                           <div className="space-y-1">
                             <div className="flex items-center gap-3 flex-wrap">
-                              <span className="text-base font-bold font-mono text-neutral-900 dark:text-white">
+                              <span className="text-base font-bold font-mono text-neutral-900 dark:text-white tabular-nums">
                                 {slot.hora_inicio} às {slot.hora_fim}
                               </span>
                               {slot.bloqueado ? (
@@ -459,6 +493,11 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                                   Disponível ({slot.vagas_restantes} vaga
                                   {slot.vagas_restantes !== 1 ? "s" : ""} livre
                                   {slot.vagas_restantes !== 1 ? "s" : ""})
+                                </span>
+                              )}
+                              {!slot.bloqueado && slot.publicBloqueado && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                                  {slot.publicMotivo || "Encerrado no portal público"}
                                 </span>
                               )}
                             </div>
@@ -496,7 +535,26 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                           </div>
 
                           {/* Ações do Slot */}
-                          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                            {onOpenManualBooking && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenManualBooking({
+                                    id_evento: selectedEventId,
+                                    data_agendamento: selectedDate,
+                                    hora_inicio: slot.hora_inicio,
+                                    hora_fim: slot.hora_fim,
+                                    tipo_atendimento:
+                                      esgotado || slot.bloqueado ? "ENCAIXE" : "NORMAL",
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 border border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-300 hover:bg-orange-500/20 cursor-pointer transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>{esgotado || slot.bloqueado ? "Encaixar" : "Agendar"}</span>
+                              </button>
+                            )}
                             {onUpdateSchedule && (
                               <button
                                 type="button"
@@ -667,7 +725,7 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                         className="text-left space-y-0.5 min-w-0 flex-1 cursor-pointer"
                       >
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold text-orange-600 dark:text-orange-400">
+                          <span className="font-mono font-bold text-orange-600 dark:text-orange-400 tabular-nums">
                             {agd.hora_inicio}
                           </span>
                           <span className="font-semibold text-neutral-900 dark:text-white truncate">
@@ -676,6 +734,16 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                           <span className="font-mono text-[10px] text-neutral-500">
                             {agd.protocolo}
                           </span>
+                          {agd.tipo_atendimento === "ENCAIXE" && (
+                            <span className="rounded border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                              Encaixe Extra
+                            </span>
+                          )}
+                          {agd.tipo_atendimento === "AVULSO" && (
+                            <span className="rounded border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                              Avulso
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
                           Status atual: <strong className="font-mono">{agd.status}</strong>
@@ -775,7 +843,7 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                             {w.nome}
                           </div>
                           <div className="text-[11px] text-neutral-500 font-mono truncate">
-                            {w.whatsapp} {w.email ? `· ${w.email}` : ""}
+                            {w.whatsapp} {w.email ? `· ${w.email}` : ""} {w.local ? `· ${w.local}` : ""}
                           </div>
                           {w.observacoes && (
                             <div className="text-[11px] text-neutral-500 mt-0.5 line-clamp-1">
@@ -783,14 +851,70 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerViewProps> = (
                             </div>
                           )}
                         </div>
-                        <a
-                          href={waHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 shrink-0"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" /> Chamar
-                        </a>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onOpenManualBooking && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenManualBooking({
+                                  id_evento: w.id_evento,
+                                  id_lead: w.id_lead,
+                                  nome: w.nome,
+                                  whatsapp: w.whatsapp,
+                                  email: w.email || "",
+                                  local: w.local || "",
+                                  aluno_ganhador: w.aluno_ganhador || "",
+                                  observacoes: w.observacoes || "",
+                                  waitlist_id: w.id_espera,
+                                  data_agendamento: selectedDate,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-orange-600 hover:bg-orange-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Agendar / Encaixar
+                            </button>
+                          )}
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" /> Chamar
+                          </a>
+                          {onDeleteWaitlist && (
+                            confirmDeleteWaitId === w.id_espera ? (
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onDeleteWaitlist(w.id_espera);
+                                    setConfirmDeleteWaitId(null);
+                                  }}
+                                  className="rounded bg-destructive px-1.5 py-0.5 font-bold text-destructive-foreground cursor-pointer"
+                                >
+                                  Sim
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteWaitId(null)}
+                                  className="rounded border border-border bg-background px-1.5 py-0.5 font-semibold cursor-pointer"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteWaitId(w.id_espera)}
+                                title="Remover da lista de espera"
+                                className="p-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-neutral-500 hover:text-destructive cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
                       </div>
                     );
                   })}

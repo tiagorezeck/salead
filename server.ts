@@ -3,15 +3,30 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI, Type } from "@google/genai";
 import { generateHighConversionLP, detectArchetype, type LPGenerationParams } from "./src/modules/landing-pages/services/high-conversion-engine";
-import { cometLpRouter, syncDriveDataToDisk, warmPublicLpCacheOnBoot } from "./src/components/marketing/comet-lp/server/cometRoutes";
+import {
+  clearAllServerDataCaches,
+  cometLpRouter,
+  invalidateCloudDbCache,
+  removeLandingPagesFromServerDisk,
+  removeLeadsFromServerDisk,
+  syncDriveDataToDisk,
+  warmPublicLpCacheOnBoot,
+} from "./src/components/marketing/comet-lp/server/cometRoutes";
 import { GLOBAL_GAS_CONFIG, normalizeGasUrl, setGlobalGasConfig } from "./src/config/gasConfig";
+import { validateGoogleAppsScriptHost, validateSafePublicHttpUrl } from "./src/lib/server-ssrf";
 
 const app = express();
 const PORT = 3000;
 
 app.use((req, res, next) => {
-  res.setHeader("Access-Control-Allow-Credentials", "true");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Vary", "Origin");
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET,OPTIONS,PATCH,DELETE,POST,PUT");
   res.setHeader(
     "Access-Control-Allow-Headers",
@@ -53,7 +68,6 @@ const DRIVE_CONFIG_FILE = path.join(process.cwd(), "drive_config.json");
 const SERVER_CONFIG_FILE = path.join(process.cwd(), "server-config.json");
 const TMP_DRIVE_CONFIG_FILE = path.join("/tmp", "drive_config.json");
 const TMP_SERVER_CONFIG_FILE = path.join("/tmp", "server-config.json");
-const GAS_CONFIG_TS_FILE = path.join(process.cwd(), "src", "config", "gasConfig.ts");
 
 function readServerDriveConfig(): Record<string, any> {
   const candidates = process.env.VERCEL
@@ -127,24 +141,6 @@ function persistServerDriveConfig(config: Record<string, any>): Record<string, a
     }
   } catch (err) {
     console.warn("Aviso ao salvar arquivos de config do servidor:", err);
-  }
-
-  // Atualiza também o fallback global em dev para deploy imediato sem localStorage
-  if (!process.env.VERCEL && process.env.NODE_ENV !== "production" && fs.existsSync(GAS_CONFIG_TS_FILE)) {
-    try {
-      let srcContent = fs.readFileSync(GAS_CONFIG_TS_FILE, "utf-8");
-      if (cleanUrl) {
-        srcContent = srcContent.replace(
-          /WEBAPP_URL:\s*[\r\n]?\s*"[^"]*"/,
-          `WEBAPP_URL:\n    ${JSON.stringify(cleanUrl)}`
-        );
-      }
-      srcContent = srcContent.replace(
-        /API_TOKEN:\s*"[^"]*"/,
-        `API_TOKEN: ${JSON.stringify(apiToken)}`
-      );
-      fs.writeFileSync(GAS_CONFIG_TS_FILE, srcContent, "utf-8");
-    } catch {}
   }
 
   return merged;
@@ -225,6 +221,7 @@ interface ServerAgendaStore {
   agendaFormResponses: any[];
   agendaWaitlist: any[];
   agendaCustomItems: any[];
+  agendaGoals: any[];
   company?: any;
   products?: any[];
   updatedAt: string;
@@ -254,6 +251,7 @@ function readAgendaStore(): ServerAgendaStore {
           agendaFormResponses: Array.isArray(parsed.agendaFormResponses) ? parsed.agendaFormResponses : [],
           agendaWaitlist: Array.isArray(parsed.agendaWaitlist) ? parsed.agendaWaitlist : [],
           agendaCustomItems: Array.isArray(parsed.agendaCustomItems) ? parsed.agendaCustomItems : [],
+          agendaGoals: Array.isArray(parsed.agendaGoals) ? parsed.agendaGoals : [],
           company: parsed.company || undefined,
           products: Array.isArray(parsed.products) ? parsed.products : undefined,
           updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -273,6 +271,7 @@ function readAgendaStore(): ServerAgendaStore {
     agendaFormResponses: [],
     agendaWaitlist: [],
     agendaCustomItems: [],
+    agendaGoals: [],
     updatedAt: "",
   };
   return memoryAgendaStore;
@@ -289,6 +288,7 @@ function writeAgendaStore(patch: Partial<ServerAgendaStore>): ServerAgendaStore 
     agendaFormResponses: Array.isArray(patch.agendaFormResponses) ? patch.agendaFormResponses : cur.agendaFormResponses,
     agendaWaitlist: Array.isArray(patch.agendaWaitlist) ? patch.agendaWaitlist : cur.agendaWaitlist,
     agendaCustomItems: Array.isArray(patch.agendaCustomItems) ? patch.agendaCustomItems : cur.agendaCustomItems,
+    agendaGoals: Array.isArray(patch.agendaGoals) ? patch.agendaGoals : cur.agendaGoals,
     company: patch.company !== undefined ? patch.company : cur.company,
     products: Array.isArray(patch.products) ? patch.products : cur.products,
     updatedAt: new Date().toISOString(),
@@ -328,6 +328,29 @@ app.get("/api/public/agenda/:slug", (req, res) => {
   });
 });
 
+app.post("/api/public/agenda/:slug/visit", (req, res) => {
+  try {
+    const target = decodeURIComponent(req.params.slug || "").trim().toLowerCase();
+    const store = readAgendaStore();
+    let updatedVisitas: number | null = null;
+    const nextEvents = (store.agendaEvents || []).map((ev: any) => {
+      const sMatch = String(ev?.slug || "").trim().toLowerCase() === target;
+      const idMatch = String(ev?.id_evento || "").trim().toLowerCase() === target;
+      if (sMatch || idMatch) {
+        updatedVisitas = (Number(ev?.visitas) || 0) + 1;
+        return { ...ev, visitas: updatedVisitas, atualizado_em: new Date().toISOString() };
+      }
+      return ev;
+    });
+    if (updatedVisitas !== null) {
+      writeAgendaStore({ agendaEvents: nextEvents });
+    }
+    res.json({ success: true, visitas: updatedVisitas });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Erro ao registrar visita do evento." });
+  }
+});
+
 app.post("/api/agenda/sync", (req, res) => {
   try {
     const body = req.body || {};
@@ -335,6 +358,26 @@ app.post("/api/agenda/sync", (req, res) => {
     res.json({ success: true, updatedAt: saved.updatedAt, eventsCount: saved.agendaEvents.length });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || "Erro ao salvar agenda no servidor." });
+  }
+});
+
+app.post("/api/system/reset", (_req, res) => {
+  try {
+    clearAllServerDataCaches();
+    writeAgendaStore({
+      agendaEvents: [],
+      agendaSchedules: [],
+      agendaBlocks: [],
+      agendaBookings: [],
+      agendaFormFields: [],
+      agendaFormResponses: [],
+      agendaWaitlist: [],
+      agendaCustomItems: [],
+      agendaGoals: [],
+    });
+    res.json({ success: true, resetAt: new Date().toISOString() });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Erro ao resetar caches do servidor." });
   }
 });
 
@@ -426,8 +469,27 @@ app.all("/api/drive-proxy", async (req, res) => {
       });
     }
 
+    const hostCheck = validateGoogleAppsScriptHost(cleanUrl);
+    if (!hostCheck.ok) {
+      return res.status(400).json({
+        status: "error",
+        message: hostCheck.error || "Host não permitido para proxy do Drive.",
+      });
+    }
+
+    const heavyActions = new Set([
+      "FORCE_READ_SHEETS",
+      "RECOVER_FROM_SHEETS",
+      "force_read",
+      "RESET_SYSTEM",
+      "create_checkpoint",
+      "set_as_root",
+      "save",
+      "SYNC_ALL",
+    ]);
+    const proxyTimeoutMs = heavyActions.has(action) ? 55000 : 35000;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 35000);
+    const timeout = setTimeout(() => controller.abort(), proxyTimeoutMs);
 
     let fetchUrl = cleanUrl;
     const fetchOptions: RequestInit = {
@@ -576,6 +638,7 @@ app.all("/api/drive-proxy", async (req, res) => {
           agendaFormResponses: savePayload.agendaFormResponses,
           agendaWaitlist: savePayload.agendaWaitlist,
           agendaCustomItems: savePayload.agendaCustomItems,
+          agendaGoals: savePayload.agendaGoals,
           company: savePayload.company,
           products: savePayload.products,
         });
@@ -589,19 +652,65 @@ app.all("/api/drive-proxy", async (req, res) => {
           agendaFormResponses: payloadContent.agendaFormResponses,
           agendaWaitlist: payloadContent.agendaWaitlist,
           agendaCustomItems: payloadContent.agendaCustomItems,
+          agendaGoals: payloadContent.agendaGoals,
           company: payloadContent.company,
           products: payloadContent.products,
         });
       }
-      if (
-        !process.env.VERCEL &&
-        payloadContent &&
-        (Array.isArray(payloadContent.leads) || Array.isArray(payloadContent.landingPages))
-      ) {
-        try {
-          syncDriveDataToDisk(payloadContent);
-        } catch (syncErr) {
-          console.warn("Aviso ao sincronizar dados do Google Sheets para o disco do servidor:", syncErr);
+      if (!process.env.VERCEL) {
+        if (action === "RESET_SYSTEM") {
+          try {
+            clearAllServerDataCaches();
+            writeAgendaStore({
+              agendaEvents: [],
+              agendaSchedules: [],
+              agendaBlocks: [],
+              agendaBookings: [],
+              agendaFormFields: [],
+              agendaFormResponses: [],
+              agendaWaitlist: [],
+              agendaCustomItems: [],
+              agendaGoals: [],
+            });
+          } catch {}
+        } else if (action === "DELETE_LEAD" || action === "DELETE_MULTIPLE_LEADS") {
+          try {
+            const rawIds = body.ids || (body.leadId ? [body.leadId] : (body.id ? [body.id] : []));
+            removeLeadsFromServerDisk(rawIds, body.email, body.whatsapp || body.phone);
+          } catch {}
+        } else if (action === "DELETE_LANDING_PAGE" || action === "DELETE_LP" || action === "DELETE_MULTIPLE_LANDING_PAGES") {
+          try {
+            const rawIds = body.ids || (body.landingPageId ? [body.landingPageId] : (body.pageId ? [body.pageId] : []));
+            removeLandingPagesFromServerDisk(rawIds, body.slug, body.landingPageTitle || body.pageTitle);
+          } catch {}
+        } else if (
+          action === "FORCE_READ_SHEETS" ||
+          action === "RECOVER_FROM_SHEETS" ||
+          action === "force_read" ||
+          action === "set_as_root" ||
+          action === "save"
+        ) {
+          invalidateCloudDbCache();
+          const syncTarget =
+            payloadContent && (Array.isArray(payloadContent.leads) || Array.isArray(payloadContent.landingPages))
+              ? payloadContent
+              : savePayload;
+          if (syncTarget && (Array.isArray(syncTarget.leads) || Array.isArray(syncTarget.landingPages))) {
+            try {
+              syncDriveDataToDisk(syncTarget, { replace: true });
+            } catch (syncErr) {
+              console.warn("Aviso ao sincronizar dados do Google Sheets para o disco do servidor:", syncErr);
+            }
+          }
+        } else if (
+          payloadContent &&
+          (Array.isArray(payloadContent.leads) || Array.isArray(payloadContent.landingPages))
+        ) {
+          try {
+            syncDriveDataToDisk(payloadContent);
+          } catch (syncErr) {
+            console.warn("Aviso ao sincronizar dados do Google Sheets para o disco do servidor:", syncErr);
+          }
         }
       }
       return res.json(parsed);
@@ -630,7 +739,15 @@ app.post("/api/scrape-lp-metadata", async (req, res) => {
       return res.status(400).json({ success: false, error: "URL inválida ou ausente." });
     }
 
-    const cleanUrl = url.trim();
+    const safeCheck = await validateSafePublicHttpUrl(url);
+    if (!safeCheck.ok || !safeCheck.url) {
+      return res.status(400).json({
+        success: false,
+        error: safeCheck.error || "URL bloqueada por política de segurança SSRF.",
+      });
+    }
+
+    const cleanUrl = safeCheck.url;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 7000);
 
@@ -643,7 +760,7 @@ app.post("/api/scrape-lp-metadata", async (req, res) => {
           "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
         },
         signal: controller.signal,
-        redirect: "follow",
+        redirect: "manual",
       });
       clearTimeout(timeout);
       html = await response.text();

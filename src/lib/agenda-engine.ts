@@ -1,8 +1,11 @@
 import type {
+  AgendaAdminSlotInfo,
   AgendaBlock,
   AgendaBooking,
+  AgendaBookingAttendanceType,
   AgendaBookingStatus,
   AgendaEvent,
+  AgendaEventCost,
   AgendaFormField,
   AgendaFormResponse,
   AgendaSchedule,
@@ -11,6 +14,8 @@ import type {
   AgendaWaitlistEntry,
   BookingSubmissionPayload,
   BookingSuccessResult,
+  EventGoalMetrics,
+  ManualBookingInput,
   WaitlistSubmissionPayload,
   WaitlistSuccessResult,
 } from "@/types/agenda";
@@ -43,11 +48,270 @@ export const WEEKDAY_OPTIONS = [
   { id: "DOM", label: "Dom", fullLabel: "Domingo" },
 ];
 
+export function normalizeIsoDate(val?: unknown): string {
+  if (val === null || val === undefined) return "";
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(val);
+    } catch {
+      return val.toISOString().slice(0, 10);
+    }
+  }
+  const raw = String(val).trim();
+  if (!raw) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const brMatch = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brMatch) return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      try {
+        return new Intl.DateTimeFormat("en-CA", {
+          timeZone: "America/Sao_Paulo",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(d);
+      } catch {
+        return raw.slice(0, 10);
+      }
+    }
+    return raw.slice(0, 10);
+  }
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() >= 1970) {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(parsed);
+    } catch {}
+  }
+  return "";
+}
+
+export function normalizeTimeHHMM(val?: unknown): string {
+  if (val === null || val === undefined) return "";
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return "";
+    try {
+      const parts = new Intl.DateTimeFormat("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(val);
+      const m = parts.match(/^(\d{2}):(\d{2})/);
+      if (m) return `${m[1] === "24" ? "00" : m[1]}:${m[2]}`;
+    } catch {
+      return "";
+    }
+  }
+  const raw = String(val).trim();
+  if (!raw) return "";
+  if (raw.toUpperCase() === "ALL_DAY") return "ALL_DAY";
+  const hhmm = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (hhmm) {
+    const hh = Math.min(23, Math.max(0, Number(hhmm[1])));
+    const mm = Math.min(59, Math.max(0, Number(hhmm[2])));
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  const hFmt = raw.match(/^(\d{1,2})h(\d{2})?$/i);
+  if (hFmt) {
+    const hh = Math.min(23, Math.max(0, Number(hFmt[1])));
+    const mm = Math.min(59, Math.max(0, Number(hFmt[2] || "0")));
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  const gmt = raw.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\s*GMT/i);
+  if (gmt) {
+    const hh = Math.min(23, Math.max(0, Number(gmt[1])));
+    const mm = Math.min(59, Math.max(0, Number(gmt[2])));
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  return raw;
+}
+
+export function formatCurrencyBRL(value: number = 0): string {
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(Number(value) || 0);
+}
+
+export function computeEndTime(startHHMM: string, durationMinutes: number = 30): string {
+  const norm = normalizeTimeHHMM(startHHMM);
+  const [h, m] = norm.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return norm || "09:30";
+  const totalMin = h * 60 + m + Math.max(5, Number(durationMinutes) || 30);
+  const eh = Math.floor(totalMin / 60) % 24;
+  const em = totalMin % 60;
+  return `${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")}`;
+}
+
+export function getBrazilNowDateTime(now: Date = new Date()): { dateIso: string; timeHHMM: string } {
+  try {
+    const dateIso = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+    const timeRaw = new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(now);
+    const m = timeRaw.match(/^(\d{2}):(\d{2})/);
+    const timeHHMM = m ? `${m[1] === "24" ? "00" : m[1]}:${m[2]}` : "00:00";
+    return { dateIso, timeHHMM };
+  } catch {
+    return {
+      dateIso: getLocalTodayIso(now),
+      timeHHMM: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
+    };
+  }
+}
+
+function round2(n: number): number {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+export function normalizeEventCosts(lista?: AgendaEventCost[] | null): AgendaEventCost[] {
+  if (!Array.isArray(lista)) return [];
+  return lista
+    .map((item, idx) => ({
+      id: String(item?.id || `CST-${idx + 1}`),
+      nome: String(item?.nome || "").trim(),
+      valor: round2(Math.max(0, Number(item?.valor) || 0)),
+    }))
+    .filter((item) => item.nome.length > 0 || item.valor > 0);
+}
+
+export function computeEventPricingSummary(
+  evento?: Partial<AgendaEvent> | null,
+  linkedProduct?: { name?: string; salePrice?: number; installments?: number } | null
+) {
+  const nome =
+    String(evento?.produto_nome || "").trim() ||
+    String(linkedProduct?.name || "").trim();
+
+  const rawValorMensal = round2(Math.max(0, Number(evento?.produto_valor_mensal) || 0));
+  const parcelas = Math.max(1, Math.floor(Number(evento?.produto_parcelas || linkedProduct?.installments) || 1));
+
+  // Se não informou valor mensal direto, mas tem valor_total ou produto vinculado
+  let valorMensal = rawValorMensal;
+  let parcelasTotal = round2(valorMensal * parcelas);
+  const directValorTotal = round2(Math.max(0, Number(evento?.produto_valor) || Number(linkedProduct?.salePrice) || 0));
+
+  const matriculaIsenta =
+    evento?.produto_matricula_isenta === true ||
+    (evento?.produto_matricula_isenta !== false && (Number(evento?.produto_matricula_valor) || 0) <= 0);
+  const matriculaValor = matriculaIsenta
+    ? 0
+    : round2(Math.max(0, Number(evento?.produto_matricula_valor) || 0));
+
+  const outrosCustos = normalizeEventCosts(evento?.produto_outros_custos);
+  const outrosCustosTotal = round2(outrosCustos.reduce((acc, item) => acc + item.valor, 0));
+
+  if (valorMensal <= 0 && directValorTotal > 0) {
+    parcelasTotal = round2(Math.max(0, directValorTotal - matriculaValor - outrosCustosTotal));
+    valorMensal = parcelas > 1 ? round2(parcelasTotal / parcelas) : parcelasTotal;
+  }
+
+  const valorFinal = round2(matriculaValor + parcelasTotal + outrosCustosTotal) || directValorTotal;
+
+  return {
+    nome,
+    valorMensal,
+    parcelas,
+    parcelasTotal,
+    matriculaIsenta,
+    matriculaValor,
+    outrosCustos,
+    outrosCustosTotal,
+    valorFinal,
+    hasPricing: valorFinal > 0 || Boolean(nome),
+  };
+}
+
+const STOPWORDS_PT = new Set([
+  "de", "da", "do", "das", "dos", "e", "em", "no", "na", "nos", "nas",
+  "para", "por", "com", "a", "o", "as", "os", "um", "uma", "ao", "aos",
+]);
+
+export function buildEventProtocolPrefix(eventName?: string): string {
+  const normalized = String(eventName || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .trim();
+  if (!normalized) return "EVT";
+  const rawTokens = normalized.split(/\s+/).filter(Boolean);
+  const meaningful = rawTokens.filter(
+    (tok) => /^\d+$/.test(tok) || !STOPWORDS_PT.has(tok.toLowerCase())
+  );
+  const tokens = meaningful.length > 0 ? meaningful : rawTokens;
+  let prefix = "";
+  for (const tok of tokens) {
+    prefix += /^\d+$/.test(tok) ? tok : tok.charAt(0).toUpperCase();
+  }
+  prefix = prefix.replace(/[^A-Z0-9]/g, "").slice(0, 10);
+  return prefix || "EVT";
+}
+
+export function extractYearFromDateIso(dateIso?: string): number {
+  const m = /^(\d{4})/.exec(String(dateIso || "").trim());
+  if (m) {
+    const y = Number(m[1]);
+    if (y >= 2000 && y <= 2100) return y;
+  }
+  return new Date().getFullYear();
+}
+
+export function extractSequenceFromProtocol(protocolo?: string, expectedYear?: number): number {
+  const str = String(protocolo || "").trim().toUpperCase();
+  const match = /^([A-Z0-9]+)-(\d{1,6})\/(\d{4})$/.exec(str);
+  if (!match) return 0;
+  const year = Number(match[3]);
+  if (expectedYear && year !== expectedYear) return 0;
+  return Number(match[2]) || 0;
+}
+
+export function generateNextEventProtocol(
+  eventName: string,
+  dataIso: string,
+  existingEventProtocols: string[]
+): { protocolo: string; prefixo: string; ano: number; sequencia: number } {
+  const prefixo = buildEventProtocolPrefix(eventName);
+  const ano = extractYearFromDateIso(dataIso);
+  let maxSeq = 0;
+  for (const prot of existingEventProtocols) {
+    const seq = extractSequenceFromProtocol(prot, ano);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  const nextSeq = maxSeq + 1;
+  return {
+    protocolo: `${prefixo}-${String(nextSeq).padStart(4, "0")}/${ano}`,
+    prefixo,
+    ano,
+    sequencia: nextSeq,
+  };
+}
+
 export function formatDateBR(isoDate?: string): string {
   if (!isoDate) return "";
-  const clean = String(isoDate).slice(0, 10);
+  const clean = normalizeIsoDate(isoDate) || String(isoDate).slice(0, 10);
   const parts = clean.split("-");
-  if (parts.length !== 3) return isoDate;
+  if (parts.length !== 3) return String(isoDate);
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
@@ -293,28 +557,30 @@ export function getEventSlotsForDate(
   const dayAllBlock = blocks.find(
     (b) =>
       (b.id_evento === "*" || b.id_evento === idEvento) &&
-      b.data === isoDate &&
-      b.hora_inicio === "ALL_DAY"
+      normalizeIsoDate(b.data) === isoDate &&
+      normalizeTimeHHMM(b.hora_inicio) === "ALL_DAY"
   );
 
   const now = new Date();
   const todayIso = getLocalTodayIso(now);
 
   return eventSchedules.map((slot) => {
+    const slotStart = normalizeTimeHHMM(slot.hora_inicio) || slot.hora_inicio;
+    const slotEnd = normalizeTimeHHMM(slot.hora_fim) || computeEndTime(slotStart, evento.duracao_minutos);
     const slotBlock =
       dayAllBlock ||
       blocks.find(
         (b) =>
           (b.id_evento === "*" || b.id_evento === idEvento) &&
-          b.data === isoDate &&
-          b.hora_inicio === slot.hora_inicio
+          normalizeIsoDate(b.data) === isoDate &&
+          normalizeTimeHHMM(b.hora_inicio) === slotStart
       );
 
     const confirmedCount = bookings.filter(
       (b) =>
         b.id_evento === idEvento &&
-        b.data_agendamento === isoDate &&
-        b.hora_inicio === slot.hora_inicio &&
+        normalizeIsoDate(b.data_agendamento) === isoDate &&
+        normalizeTimeHHMM(b.hora_inicio) === slotStart &&
         b.status !== "CANCELADO"
     ).length;
 
@@ -325,7 +591,7 @@ export function getEventSlotsForDate(
     if (isoDate < todayIso) {
       isPastSlot = true;
     } else if (isoDate === todayIso) {
-      const [sh, sm] = String(slot.hora_inicio || "00:00").split(":").map(Number);
+      const [sh, sm] = String(slotStart || "00:00").split(":").map(Number);
       const slotMinutes = (sh || 0) * 60 + (sm || 0);
       const currentMinutes = now.getHours() * 60 + now.getMinutes();
       if (slotMinutes <= currentMinutes + 15) {
@@ -339,8 +605,8 @@ export function getEventSlotsForDate(
     return {
       id_horario: slot.id_horario,
       data: isoDate,
-      hora_inicio: slot.hora_inicio,
-      hora_fim: slot.hora_fim,
+      hora_inicio: slotStart,
+      hora_fim: slotEnd,
       capacidade_total: capacity,
       agendamentos_confirmados: confirmedCount,
       bloqueado: blocked,
@@ -757,16 +1023,25 @@ export function applyPublicBookingToDraft(
     );
   }
 
-  const slots = getEventSlotsForDate(draft, evento.id_evento, payload.data);
-  const targetSlot = slots.find((s) => s.hora_inicio === payload.hora_inicio);
+  const bookingDataNorm = normalizeIsoDate(payload.data) || payload.data;
+  const bookingHoraNorm = normalizeTimeHHMM(payload.hora_inicio) || payload.hora_inicio;
+
+  const slots = getEventSlotsForDate(draft, evento.id_evento, bookingDataNorm);
+  const targetSlot = slots.find((s) => normalizeTimeHHMM(s.hora_inicio) === bookingHoraNorm);
   if (!targetSlot || !targetSlot.disponivel || targetSlot.vagas_restantes <= 0) {
     throw new Error("Este horário acabou de preencher todas as vagas. Selecione outro horário disponível.");
   }
 
   const nowIso = new Date().toISOString();
-  const ym = nowIso.slice(0, 7).replace("-", "");
-  const idAgendamento = `AGD-${ym}-${generateRandomCode(4)}`;
-  const protocolo = `PROT-${ym}-${generateRandomCode(4)}`;
+  const dataFmt = bookingDataNorm.replace(/-/g, "");
+  let idAgendamento = `AGD-${dataFmt}-${generateRandomCode(6)}`;
+  while (bookings.some((b) => b.id_agendamento === idAgendamento)) {
+    idAgendamento = `AGD-${dataFmt}-${generateRandomCode(6)}`;
+  }
+  const existingEventProtocols = bookings
+    .filter((b) => b.id_evento === evento.id_evento && b.protocolo)
+    .map((b) => b.protocolo);
+  const { protocolo } = generateNextEventProtocol(evento.nome, bookingDataNorm, existingEventProtocols);
 
   const cleanPhone = (payload.whatsapp || "").replace(/\D/g, "");
   const normEmail = sanitizeEmail(payload.email || "");
@@ -1038,6 +1313,18 @@ export function applyPublicBookingToDraft(
     r.id_lead = leadId;
   });
 
+  const linkedPricing = computeEventPricingSummary(evento, linkedProduct);
+  const valorEstimadoEvento = linkedPricing.valorFinal || Number(linkedProduct?.salePrice || 0);
+
+  // Atualiza valor do lead se zero
+  if (leadId && valorEstimadoEvento > 0) {
+    leads.forEach((l: any, idx: number) => {
+      if (l?.id === leadId && (!Number(l.value) || Number(l.value) === 0)) {
+        leads[idx] = { ...l, value: valorEstimadoEvento };
+      }
+    });
+  }
+
   // 2. Criar registro unificado em agendaBookings
   const newBooking: AgendaBooking = {
     id_agendamento: idAgendamento,
@@ -1051,10 +1338,11 @@ export function applyPublicBookingToDraft(
     lead_local: localNorm || evento.local_evento,
     aluno_ganhador: alunoGanhadorNorm || undefined,
     responsavel_nome: ownerName,
-    data_agendamento: payload.data,
-    hora_inicio: payload.hora_inicio,
-    hora_fim: payload.hora_fim || targetSlot.hora_fim,
+    data_agendamento: bookingDataNorm,
+    hora_inicio: bookingHoraNorm,
+    hora_fim: normalizeTimeHHMM(payload.hora_fim) || targetSlot.hora_fim,
     status: "CONFIRMADO",
+    tipo_atendimento: "NORMAL",
     origem: "PUBLICO",
     calendar_link: calendarLink,
     observacoes: customLines.join(" | "),
@@ -1067,18 +1355,18 @@ export function applyPublicBookingToDraft(
   const idTask = `task_agd_${idAgendamento}`;
   const newTask = {
     id: idTask,
-    title: `Reunião: ${evento.nome} (${payload.hora_inicio})`,
+    title: `Reunião: ${evento.nome} (${bookingHoraNorm})`,
     lead: payload.nome.trim(),
     leadId,
     owners: [ownerName],
-    due: payload.data,
-    dueDate: payload.data,
+    due: bookingDataNorm,
+    dueDate: bookingDataNorm,
     priority: "alta",
     done: false,
     createdAt: nowIso,
     subtasks: [
       { id: `st_${Date.now()}_1`, title: `Confirmar presença via WhatsApp (${payload.whatsapp})`, done: false },
-      { id: `st_${Date.now()}_2`, title: `Protocolo ${protocolo} — ${formatDateBR(payload.data)} às ${payload.hora_inicio}`, done: false },
+      { id: `st_${Date.now()}_2`, title: `Protocolo ${protocolo} — ${formatDateBR(bookingDataNorm)} às ${bookingHoraNorm}`, done: false },
     ],
   };
 
@@ -1104,13 +1392,18 @@ export function applyPublicBookingToDraft(
     id_lead: leadId,
     id_task: idTask,
     evento_nome: evento.nome,
-    data: payload.data,
-    hora_inicio: payload.hora_inicio,
-    hora_fim: payload.hora_fim || targetSlot.hora_fim,
+    data: bookingDataNorm,
+    hora_inicio: bookingHoraNorm,
+    hora_fim: normalizeTimeHHMM(payload.hora_fim) || targetSlot.hora_fim,
     responsavel_nome: ownerName,
     mensagem_confirmacao:
       evento.mensagem_confirmacao ||
       "Seu agendamento foi confirmado com sucesso! Nossa equipe entrará em contato.",
+    respostas: customResponsesEntities.map((r) => ({
+      id_campo: r.id_campo,
+      label: r.label || r.id_campo,
+      valor: r.valor,
+    })),
   };
 }
 
@@ -1391,9 +1684,13 @@ export function applyBookingRescheduleToDraft(
     throw new Error("Agendamento não encontrado.");
   }
 
+  const dataNorm = normalizeIsoDate(novaData) || novaData;
+  const hiNorm = normalizeTimeHHMM(novaHoraInicio) || novaHoraInicio;
+  const hfNorm = normalizeTimeHHMM(novaHoraFim) || novaHoraFim;
+
   if (target.id_evento && target.id_evento !== "CRM-MANUAL") {
-    const slots = getEventSlotsForDate(draft, target.id_evento, novaData);
-    const slot = slots.find((s) => s.hora_inicio === novaHoraInicio);
+    const slots = getEventSlotsForDate(draft, target.id_evento, dataNorm);
+    const slot = slots.find((s) => normalizeTimeHHMM(s.hora_inicio) === hiNorm);
     if (!slot || !slot.disponivel) {
       throw new Error("O novo horário selecionado não possui vagas disponíveis.");
     }
@@ -1401,10 +1698,12 @@ export function applyBookingRescheduleToDraft(
 
   const nowIso = new Date().toISOString();
   const oldLabel = `${formatDateBR(target.data_agendamento)} ${target.hora_inicio}`;
-  target.data_agendamento = novaData;
-  target.hora_inicio = novaHoraInicio;
-  target.hora_fim = novaHoraFim;
+  target.data_agendamento = dataNorm;
+  target.hora_inicio = hiNorm;
+  target.hora_fim = hfNorm;
   target.status = "CONFIRMADO";
+  target.motivo_cancelamento = undefined;
+  target.cancelado_em = undefined;
   target.atualizado_em = nowIso;
 
   if (Array.isArray(draft.tasks)) {
@@ -1413,10 +1712,10 @@ export function applyBookingRescheduleToDraft(
       t.id === taskId
         ? {
             ...t,
-            due: novaData,
-            dueDate: novaData,
+            due: dataNorm,
+            dueDate: dataNorm,
             done: false,
-            title: `Reunião: ${target.evento_nome || "Evento"} (${novaHoraInicio})`,
+            title: `Reunião: ${target.evento_nome || "Evento"} (${hiNorm})`,
           }
         : t
     );
@@ -1647,5 +1946,559 @@ export function compressImageFileToDataUrl(
     };
     reader.readAsDataURL(file);
   });
+}
+
+// =========================================================================
+// MOTOR AVANÇADO AGENDA-ATIVA: NO_SHOW AUTOMÁTICO, REMARCAÇÃO PÓS-HORÁRIO,
+// CANCELAMENTO, ENCAIXE / AVULSO & MÉTRICAS DE METAS POR EVENTO
+// =========================================================================
+
+export function getLastEventHourForDate(
+  db: { agendaSchedules?: AgendaSchedule[]; agendaEvents?: AgendaEvent[] },
+  idEvento?: string,
+  dataIso?: string,
+  fallbackHora?: string
+): string {
+  const schedules = Array.isArray(db.agendaSchedules) ? db.agendaSchedules : [];
+  let maxHora = normalizeTimeHHMM(fallbackHora) || "";
+  if (idEvento) {
+    const dataNorm = normalizeIsoDate(dataIso) || "";
+    const diaAbrev = dataNorm ? getWeekdayKey(dataNorm) : "";
+    const ativos = schedules.filter((h) => h.id_evento === idEvento && h.ativo !== false);
+    const doDia = diaAbrev
+      ? ativos.filter((h) => !Array.isArray(h.dias_aplicaveis) || normalizeWeekdayList(h.dias_aplicaveis).includes(diaAbrev))
+      : ativos;
+    const fonte = doDia.length > 0 ? doDia : ativos;
+    for (const h of fonte) {
+      const hf = normalizeTimeHHMM(h.hora_fim) || normalizeTimeHHMM(h.hora_inicio);
+      if (hf && hf !== "ALL_DAY" && (!maxHora || hf > maxHora)) {
+        maxHora = hf;
+      }
+    }
+  }
+  return maxHora || "23:59";
+}
+
+export function isBookingDayExpired(
+  db: { agendaSchedules?: AgendaSchedule[]; agendaEvents?: AgendaEvent[] },
+  dataAgendamento: string,
+  idEvento?: string,
+  fallbackHora?: string
+): boolean {
+  const dataNorm = normalizeIsoDate(dataAgendamento);
+  if (!dataNorm) return false;
+  const { dateIso: todayBr, timeHHMM: nowTimeBr } = getBrazilNowDateTime();
+  if (dataNorm < todayBr) return true;
+  if (dataNorm > todayBr) return false;
+  const lastHour = getLastEventHourForDate(db, idEvento, dataNorm, fallbackHora);
+  return nowTimeBr > lastHour;
+}
+
+export function processExpiredNoShowTransitions(db: {
+  agendaBookings?: AgendaBooking[];
+  agendaSchedules?: AgendaSchedule[];
+  agendaEvents?: AgendaEvent[];
+}): boolean {
+  if (!Array.isArray(db.agendaBookings)) return false;
+  let mutated = false;
+  for (const agd of db.agendaBookings) {
+    if (!agd || agd.status !== "CONFIRMADO") continue;
+    if (isBookingDayExpired(db, agd.data_agendamento, agd.id_evento, agd.hora_fim || agd.hora_inicio)) {
+      agd.status = "NO_SHOW";
+      mutated = true;
+    }
+  }
+  return mutated;
+}
+
+export function getCancellationEligibility(
+  db: { agendaSchedules?: AgendaSchedule[]; agendaEvents?: AgendaEvent[] },
+  evento: AgendaEvent | undefined,
+  data: string,
+  horaInicio: string,
+  status?: AgendaBookingStatus | string
+): { allowed: boolean; reason?: string; minHours: number } {
+  const minHours = Math.max(0, Number(evento?.horas_antecedencia_cancelamento) || 0);
+  if (status === "CANCELADO") {
+    return { allowed: false, reason: "Este agendamento já foi cancelado.", minHours };
+  }
+  if (status === "REALIZADO") {
+    return { allowed: false, reason: "Este atendimento já foi realizado e não pode mais ser cancelado online.", minHours };
+  }
+  if (status === "NO_SHOW") {
+    const expirado = isBookingDayExpired(db, data, evento?.id_evento, horaInicio);
+    return {
+      allowed: false,
+      reason: expirado
+        ? "Atendimento expirado (Não compareceu). Você já pode remarcar outra data e horário."
+        : "Não pode mais cancelar. Você poderá remarcar após o encerramento do último horário do evento.",
+      minHours,
+    };
+  }
+  if (!evento) return { allowed: true, minHours: 0 };
+  if (evento.permite_cancelamento === false) {
+    return { allowed: false, reason: "Este evento não permite cancelamento ou alteração online.", minHours };
+  }
+  const dataNorm = normalizeIsoDate(data);
+  const horaNorm = normalizeTimeHHMM(horaInicio);
+  if (dataNorm && horaNorm && horaNorm !== "ALL_DAY") {
+    const targetMs = new Date(`${dataNorm}T${horaNorm}:00`).getTime();
+    if (!Number.isNaN(targetMs)) {
+      const diffHours = (targetMs - Date.now()) / (1000 * 60 * 60);
+      if (diffHours < 0) {
+        return {
+          allowed: false,
+          reason:
+            "Não pode mais cancelar: o horário deste atendimento já passou. Você poderá remarcar após o encerramento do último horário do evento.",
+          minHours,
+        };
+      }
+      if (minHours > 0 && diffHours < minHours) {
+        return {
+          allowed: false,
+          reason: `Não pode mais cancelar: o prazo limite de ${minHours}h de antecedência já foi ultrapassado. Você poderá remarcar após o encerramento do último horário do evento.`,
+          minHours,
+        };
+      }
+    }
+  }
+  return { allowed: true, minHours };
+}
+
+export function getAdminSlotsForEventDate(
+  db: {
+    agendaEvents?: AgendaEvent[];
+    agendaSchedules?: AgendaSchedule[];
+    agendaBlocks?: AgendaBlock[];
+    agendaBookings?: AgendaBooking[];
+  },
+  idEvento: string,
+  dataIso: string
+): Array<AgendaAdminSlotInfo & { fora_dia_semana?: boolean }> {
+  const events = Array.isArray(db.agendaEvents) ? db.agendaEvents : [];
+  const schedules = Array.isArray(db.agendaSchedules) ? db.agendaSchedules : [];
+  const blocks = Array.isArray(db.agendaBlocks) ? db.agendaBlocks : [];
+  const bookings = Array.isArray(db.agendaBookings) ? db.agendaBookings : [];
+
+  const evento = events.find((e) => e.id_evento === idEvento);
+  const dataNorm = normalizeIsoDate(dataIso) || dataIso;
+  if (!evento || !dataNorm) return [];
+
+  const diaAbrev = getWeekdayKey(dataNorm);
+  const todosAtivos = schedules.filter((h) => h.id_evento === idEvento && h.ativo !== false);
+  const doDia = todosAtivos.filter((h) => {
+    if (!Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.length === 0) return true;
+    return normalizeWeekdayList(h.dias_aplicaveis).includes(diaAbrev);
+  });
+  const usarFallback = doDia.length === 0 && todosAtivos.length > 0;
+  const baseSlots = usarFallback ? todosAtivos : doDia;
+
+  const seen = new Map<string, AgendaSchedule>();
+  for (const s of baseSlots) {
+    const hi = normalizeTimeHHMM(s.hora_inicio) || s.hora_inicio;
+    if (hi && !seen.has(hi)) seen.set(hi, s);
+  }
+
+  return Array.from(seen.values())
+    .map((slot) => {
+      const hi = normalizeTimeHHMM(slot.hora_inicio) || slot.hora_inicio;
+      const hf = normalizeTimeHHMM(slot.hora_fim) || computeEndTime(hi, evento.duracao_minutos || 30);
+      const bloqueio = blocks.find(
+        (b) =>
+          (b.id_evento === "*" || b.id_evento === idEvento) &&
+          normalizeIsoDate(b.data) === dataNorm &&
+          (normalizeTimeHHMM(b.hora_inicio) === "ALL_DAY" || normalizeTimeHHMM(b.hora_inicio) === hi)
+      );
+      const ocupados = bookings.filter(
+        (a) =>
+          a.id_evento === idEvento &&
+          normalizeIsoDate(a.data_agendamento) === dataNorm &&
+          normalizeTimeHHMM(a.hora_inicio) === hi &&
+          (a.status === "CONFIRMADO" || a.status === "REALIZADO")
+      ).length;
+      const capacidade = Number(slot.capacidade || evento.capacidade_padrao || 1);
+      const vagas_restantes = Math.max(0, capacidade - ocupados);
+
+      return {
+        id_horario: slot.id_horario,
+        hora_inicio: hi,
+        hora_fim: hf,
+        capacidade,
+        ocupados,
+        vagas_restantes,
+        lotado: ocupados >= capacidade,
+        bloqueado: Boolean(bloqueio),
+        motivo_bloqueio: bloqueio?.motivo,
+        fora_dia_semana: usarFallback,
+      };
+    })
+    .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+}
+
+export function getEventSuggestedDates(
+  db: { agendaEvents?: AgendaEvent[]; agendaBookings?: AgendaBooking[] },
+  idEvento: string
+): string[] {
+  const events = Array.isArray(db.agendaEvents) ? db.agendaEvents : [];
+  const bookings = Array.isArray(db.agendaBookings) ? db.agendaBookings : [];
+  const evento = events.find((e) => e.id_evento === idEvento);
+  if (!evento) return [];
+
+  const set = new Set<string>();
+  if (Array.isArray(evento.datas_especificas)) {
+    for (const d of evento.datas_especificas) {
+      const norm = normalizeIsoDate(d);
+      if (norm) set.add(norm);
+    }
+  }
+  for (const agd of bookings) {
+    if (agd.id_evento === idEvento) {
+      const norm = normalizeIsoDate(agd.data_agendamento);
+      if (norm) set.add(norm);
+    }
+  }
+  if (set.size < 8 && evento.modo_datas !== "DATAS_ESPECIFICAS") {
+    const diasPermitidos =
+      Array.isArray(evento.dias_semana) && evento.dias_semana.length > 0
+        ? normalizeWeekdayList(evento.dias_semana)
+        : ["SEG", "TER", "QUA", "QUI", "SEX", "SAB"];
+    const todayIso = getBrazilNowDateTime().dateIso;
+    const startIso = evento.data_inicio && evento.data_inicio > todayIso ? evento.data_inicio : todayIso;
+    const [sy, sm, sd] = startIso.split("-").map(Number);
+    for (let i = 0; i < 35 && set.size < 12; i++) {
+      const dt = new Date(sy, (sm || 1) - 1, (sd || 1) + i);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      if (evento.data_fim && iso > evento.data_fim) break;
+      if (diasPermitidos.includes(DAY_KEYS[dt.getDay()])) {
+        set.add(iso);
+      }
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+export function applyManualBookingToDraft(draft: any, input: ManualBookingInput): AgendaBooking {
+  const events: AgendaEvent[] = Array.isArray(draft.agendaEvents) ? draft.agendaEvents : [];
+  const bookings: AgendaBooking[] = Array.isArray(draft.agendaBookings) ? draft.agendaBookings : [];
+  const leads: any[] = Array.isArray(draft.leads) ? draft.leads : [];
+  const tasks: any[] = Array.isArray(draft.tasks) ? draft.tasks : [];
+  const products: any[] = Array.isArray(draft.products) ? draft.products : [];
+
+  const evento = events.find((e) => e.id_evento === input.id_evento);
+  if (!evento) {
+    throw new Error("Evento não encontrado para registrar o agendamento.");
+  }
+
+  const dataNorm = normalizeIsoDate(input.data_agendamento) || input.data_agendamento;
+  const hiNorm = normalizeTimeHHMM(input.hora_inicio) || input.hora_inicio;
+  if (!dataNorm || !hiNorm) {
+    throw new Error("Informe uma data e horário inicial válidos.");
+  }
+
+  const adminSlots = getAdminSlotsForEventDate(draft, evento.id_evento, dataNorm);
+  const matchedSlot = adminSlots.find((s) => s.hora_inicio === hiNorm);
+  const hfNorm =
+    normalizeTimeHHMM(input.hora_fim) ||
+    matchedSlot?.hora_fim ||
+    computeEndTime(hiNorm, evento.duracao_minutos || 30);
+
+  let tipoFinal: AgendaBookingAttendanceType = input.tipo_atendimento || (matchedSlot ? "NORMAL" : "AVULSO");
+  if (tipoFinal === "NORMAL") {
+    if (!matchedSlot) {
+      tipoFinal = "AVULSO";
+    } else {
+      const ocupadosSemEste = bookings.filter(
+        (a) =>
+          a.id_agendamento !== input.id_agendamento &&
+          a.id_evento === evento.id_evento &&
+          normalizeIsoDate(a.data_agendamento) === dataNorm &&
+          normalizeTimeHHMM(a.hora_inicio) === hiNorm &&
+          (a.status === "CONFIRMADO" || a.status === "REALIZADO")
+      ).length;
+      if (ocupadosSemEste >= matchedSlot.capacidade || matchedSlot.bloqueado) {
+        tipoFinal = "ENCAIXE";
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const statusFinal: AgendaBookingStatus = input.status || "CONFIRMADO";
+  const routingResolved = resolveBookingLeadOwnerAndPipeline(draft);
+  const ownerName = input.responsavel_nome?.trim() || routingResolved.owner;
+  const linkedProduct = evento.product_id ? products.find((p) => p.id === evento.product_id) : undefined;
+  const pricing = computeEventPricingSummary(evento, linkedProduct);
+  const cleanPhone = (input.whatsapp || "").replace(/\D/g, "");
+  const normEmail = sanitizeEmail(input.email || "");
+
+  // Localizar ou criar Lead
+  let lead = input.id_lead ? leads.find((l) => l.id === input.id_lead) : undefined;
+  if (!lead) {
+    lead = leads.find((l) => {
+      if (!l) return false;
+      const lEmail = sanitizeEmail(l.email || "");
+      const lPhone = (l.whatsapp || "").replace(/\D/g, "");
+      if (normEmail && lEmail && lEmail === normEmail) return true;
+      if (cleanPhone.length >= 8 && lPhone.length >= 8) {
+        return lPhone === cleanPhone || lPhone.slice(-8) === cleanPhone.slice(-8);
+      }
+      return false;
+    });
+  }
+
+  let leadId = lead?.id || "";
+  const tipoLabel = tipoFinal === "ENCAIXE" ? " [ENCAIXE EXTRA]" : tipoFinal === "AVULSO" ? " [AVULSO]" : "";
+
+  if (!lead) {
+    leadId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `lead_agd_${Date.now()}_${generateRandomCode(4)}`;
+    lead = {
+      id: leadId,
+      name: input.nome.trim(),
+      company: input.local?.trim() || evento.nome,
+      email: normEmail,
+      whatsapp: input.whatsapp.trim(),
+      value: pricing.valorFinal || 0,
+      stage: routingResolved.stage,
+      pipelineId: routingResolved.pipelineId,
+      owner: ownerName,
+      source: `Agenda Manual: ${evento.nome}`,
+      classification: "Lead",
+      temperature: "Quente",
+      type: "Inbound",
+      status: "Ativo",
+      tags: ["agendado", evento.slug, tipoFinal.toLowerCase()].filter(Boolean),
+      score: 90,
+      sla: "ok",
+      lastInteraction: `Agendamento manual${tipoLabel}: ${evento.nome} (${formatDateBR(dataNorm)} ${hiNorm})`,
+      createdAt: nowIso,
+      activities: [],
+      completedCheckpoints: [],
+      metadata: {
+        eventId: evento.id_evento,
+        eventName: evento.nome,
+        eventSlug: evento.slug,
+        ...(input.local ? { local: input.local.trim() } : {}),
+        ...(input.aluno_ganhador ? { aluno_ganhador: input.aluno_ganhador.trim() } : {}),
+      },
+    };
+    leads.unshift(lead);
+  }
+
+  const existingIdx = input.id_agendamento
+    ? bookings.findIndex((b) => b.id_agendamento === input.id_agendamento)
+    : -1;
+
+  let savedBooking: AgendaBooking;
+  if (existingIdx >= 0) {
+    const prev = bookings[existingIdx];
+    savedBooking = {
+      ...prev,
+      id_evento: evento.id_evento,
+      evento_nome: evento.nome,
+      id_lead: leadId || prev.id_lead,
+      lead_nome: input.nome.trim() || prev.lead_nome,
+      lead_whatsapp: input.whatsapp.trim() || prev.lead_whatsapp,
+      lead_email: normEmail || prev.lead_email,
+      lead_local: input.local !== undefined ? input.local.trim() : prev.lead_local,
+      aluno_ganhador: input.aluno_ganhador !== undefined ? input.aluno_ganhador.trim() : prev.aluno_ganhador,
+      responsavel_nome: ownerName || prev.responsavel_nome,
+      data_agendamento: dataNorm,
+      hora_inicio: hiNorm,
+      hora_fim: hfNorm,
+      status: statusFinal,
+      tipo_atendimento: tipoFinal,
+      observacoes: input.observacoes !== undefined ? input.observacoes : prev.observacoes,
+      atualizado_em: nowIso,
+    };
+    bookings[existingIdx] = savedBooking;
+  } else {
+    let idAgd = `AGD-${dataNorm.replace(/-/g, "")}-${generateRandomCode(5)}`;
+    while (bookings.some((b) => b.id_agendamento === idAgd)) {
+      idAgd = `AGD-${dataNorm.replace(/-/g, "")}-${generateRandomCode(5)}`;
+    }
+    const existingProtocols = bookings
+      .filter((b) => b.id_evento === evento.id_evento && b.protocolo)
+      .map((b) => b.protocolo);
+    const { protocolo } = generateNextEventProtocol(evento.nome, dataNorm, existingProtocols);
+
+    savedBooking = {
+      id_agendamento: idAgd,
+      protocolo,
+      id_evento: evento.id_evento,
+      evento_nome: evento.nome,
+      id_lead: leadId,
+      lead_nome: input.nome.trim(),
+      lead_whatsapp: input.whatsapp.trim(),
+      lead_email: normEmail,
+      lead_local: input.local?.trim() || evento.local_evento,
+      aluno_ganhador: input.aluno_ganhador?.trim() || undefined,
+      responsavel_nome: ownerName,
+      data_agendamento: dataNorm,
+      hora_inicio: hiNorm,
+      hora_fim: hfNorm,
+      status: statusFinal,
+      tipo_atendimento: tipoFinal,
+      origem: "CRM_MANUAL",
+      observacoes: input.observacoes?.trim() || "",
+      criado_em: nowIso,
+      atualizado_em: nowIso,
+    };
+    bookings.unshift(savedBooking);
+  }
+
+  // Atualizar lead metadata/activity
+  const leadIdx = leads.findIndex((l) => l.id === leadId);
+  if (leadIdx >= 0) {
+    const prevLead = leads[leadIdx];
+    const meetingRecord = {
+      googleEventId: savedBooking.protocolo,
+      title: `${evento.nome} (${savedBooking.protocolo})`,
+      date: dataNorm,
+      startTime: hiNorm,
+      endTime: hfNorm,
+      location: savedBooking.lead_local || evento.local_evento || "Online",
+      responsibleUser: ownerName,
+      createdAt: nowIso,
+      status: statusFinal === "CANCELADO" ? ("cancelled" as const) : ("confirmed" as const),
+      protocolo: savedBooking.protocolo,
+      bookingId: savedBooking.id_agendamento,
+      eventId: evento.id_evento,
+      eventName: evento.nome,
+      eventSlug: evento.slug,
+    };
+    const isWon = prevLead.stage === "Ganho" || prevLead.stage === "Recebimento";
+    leads[leadIdx] = {
+      ...prevLead,
+      name: input.nome.trim() || prevLead.name,
+      whatsapp: input.whatsapp.trim() || prevLead.whatsapp,
+      email: normEmail || prevLead.email,
+      pipelineId: isWon ? prevLead.pipelineId : routingResolved.pipelineId,
+      stage: isWon ? prevLead.stage : routingResolved.stage,
+      value: Number(prevLead.value || 0) || pricing.valorFinal || 0,
+      lastInteraction: `Agendamento${tipoLabel}: ${evento.nome} (${formatDateBR(dataNorm)} ${hiNorm})`,
+      activities: [
+        {
+          id: `act_man_${Date.now()}`,
+          type: "meeting",
+          description: `${existingIdx >= 0 ? "AGENDAMENTO ATUALIZADO" : "AGENDAMENTO MANUAL CONFIRMADO"} (${savedBooking.protocolo})${tipoLabel}\nEvento: ${evento.nome}\nData: ${formatDateBR(dataNorm)} às ${hiNorm} - ${hfNorm}`,
+          timestamp: nowIso,
+          user: ownerName,
+          metadata: { calendarEvent: meetingRecord },
+        },
+        ...(Array.isArray(prevLead.activities) ? prevLead.activities : []),
+      ],
+      metadata: {
+        ...(prevLead.metadata || {}),
+        calendarEvent: meetingRecord,
+        lastBookingProtocol: savedBooking.protocolo,
+        eventId: evento.id_evento,
+        eventName: evento.nome,
+        eventSlug: evento.slug,
+      },
+    };
+  }
+
+  // Sincronizar tarefa
+  const idTask = `task_agd_${savedBooking.id_agendamento}`;
+  const nextTask = {
+    id: idTask,
+    title: `Reunião${tipoLabel}: ${evento.nome} (${hiNorm})`,
+    lead: input.nome.trim(),
+    leadId,
+    owners: [ownerName],
+    due: dataNorm,
+    dueDate: dataNorm,
+    priority: "alta",
+    done: statusFinal === "REALIZADO" || statusFinal === "CANCELADO",
+    createdAt: nowIso,
+    subtasks: [
+      { id: `st_${Date.now()}_1`, title: `WhatsApp: ${input.whatsapp}`, done: false },
+      { id: `st_${Date.now()}_2`, title: `Protocolo ${savedBooking.protocolo} — ${formatDateBR(dataNorm)} ${hiNorm}`, done: false },
+    ],
+  };
+
+  if (input.waitlist_id && Array.isArray(draft.agendaWaitlist)) {
+    draft.agendaWaitlist = draft.agendaWaitlist.filter((w: AgendaWaitlistEntry) => w.id_espera !== input.waitlist_id);
+  }
+
+  draft.leads = leads;
+  draft.agendaBookings = bookings;
+  draft.tasks = [nextTask, ...tasks.filter((t: any) => t?.id !== idTask)];
+  return savedBooking;
+}
+
+export function computeEventGoalMetrics(
+  eventoId: string | undefined,
+  db: {
+    agendaEvents?: AgendaEvent[];
+    agendaBookings?: AgendaBooking[];
+    leads?: any[];
+  }
+): EventGoalMetrics {
+  if (!eventoId) {
+    return {
+      visitas: 0,
+      leadsCount: 0,
+      agendamentosCount: 0,
+      atendidosCount: 0,
+      totalFunil: 0,
+      ganhosFunil: 0,
+      conversaoPct: 0,
+      conversaoAtendidosPct: 0,
+      taxaVisitaLeadPct: 0,
+    };
+  }
+
+  const events = Array.isArray(db.agendaEvents) ? db.agendaEvents : [];
+  const bookings = Array.isArray(db.agendaBookings) ? db.agendaBookings : [];
+  const leads = Array.isArray(db.leads) ? db.leads : [];
+
+  const evento = events.find((e) => e.id_evento === eventoId);
+  const visitas = Number(evento?.visitas) || 0;
+
+  const agdsDoEvento = bookings.filter((a) => a.id_evento === eventoId && a.status !== "CANCELADO");
+  const leadIds = new Set<string>();
+  agdsDoEvento.forEach((a) => {
+    if (a.id_lead) leadIds.add(a.id_lead);
+  });
+  leads.forEach((l) => {
+    if (
+      l &&
+      !l.excluido &&
+      (l.metadata?.eventId === eventoId ||
+        (evento?.slug && Array.isArray(l.tags) && l.tags.includes(evento.slug)))
+    ) {
+      leadIds.add(l.id);
+    }
+  });
+
+  const leadsCount = leadIds.size;
+  const agendamentosCount = agdsDoEvento.length;
+  const atendidosCount = agdsDoEvento.filter((a) => a.status === "REALIZADO").length;
+
+  const eventLeads = leads.filter((l) => l && !l.excluido && leadIds.has(l.id));
+  const totalFunil = eventLeads.length;
+  const ganhosFunil = eventLeads.filter(
+    (l) => l.stage === "Ganho" || l.stage === "Recebimento" || l.isCustomer === true
+  ).length;
+
+  const baseAgendado = totalFunil > 0 ? totalFunil : agendamentosCount;
+  const conversaoPct = baseAgendado > 0 ? Math.round((ganhosFunil / baseAgendado) * 1000) / 10 : 0;
+  const conversaoAtendidosPct = atendidosCount > 0 ? Math.round((ganhosFunil / atendidosCount) * 1000) / 10 : 0;
+  const taxaVisitaLeadPct = visitas > 0 ? Math.round((leadsCount / visitas) * 1000) / 10 : 0;
+
+  return {
+    visitas,
+    leadsCount,
+    agendamentosCount,
+    atendidosCount,
+    totalFunil,
+    ganhosFunil,
+    conversaoPct,
+    conversaoAtendidosPct,
+    taxaVisitaLeadPct,
+  };
 }
 

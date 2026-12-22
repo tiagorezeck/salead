@@ -13,12 +13,10 @@ export interface GlobalGasConfig {
 }
 
 export const GLOBAL_GAS_CONFIG: GlobalGasConfig = {
-  WEBAPP_URL:
-    "https://script.google.com/macros/s/AKfycbwTqa9pc_cLvtZfraT7jMFz6KZZtLQ5NxLfsjetvu8H6RzkndhkdoZuHkR_BAxopSX8/exec",
+  WEBAPP_URL: "",
   API_TOKEN: "",
-  SPREADSHEET_URL:
-    "https://docs.google.com/spreadsheets/d/1BsOiK5dC7acweEnFEauh8aDXgKI9vIt4C9OVSw7jMu4/edit",
-  SPREADSHEET_ID: "1BsOiK5dC7acweEnFEauh8aDXgKI9vIt4C9OVSw7jMu4",
+  SPREADSHEET_URL: "",
+  SPREADSHEET_ID: "",
   SPREADSHEET_NAME: "APP_DATABASE_SHEETS",
 };
 

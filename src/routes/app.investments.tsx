@@ -12,6 +12,7 @@ import { formatCurrency, cn } from "@/lib/utils";
 import { InvestmentModal } from "@/components/dashboard/investment-modal";
 import { toast } from "sonner";
 import { format, isWithinInterval } from "date-fns";
+import { parseFlexibleDate } from "@/lib/date-utils";
 
 export const Route = createFileRoute("/app/investments")({
   component: InvestmentsPage,
@@ -21,15 +22,20 @@ function InvestmentsPage() {
   const { marketingInvestments, deleteMarketingInvestment, initialized, dateFilter, landingPages } = useData();
   const [showModal, setShowModal] = useState(false);
   const [search, setSearch] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     return marketingInvestments.filter(inv => {
       const matchesSearch = inv.channel.toLowerCase().includes(search.toLowerCase()) || 
                            inv.description?.toLowerCase().includes(search.toLowerCase());
       
-      const inPeriod = dateFilter.from && dateFilter.to 
-        ? isWithinInterval(new Date(inv.start_date), { start: dateFilter.from, end: dateFilter.to })
-        : true;
+      const inPeriod =
+        dateFilter.type === "all" || !dateFilter.from || !dateFilter.to
+          ? true
+          : (() => {
+              const d = parseFlexibleDate(inv.start_date);
+              return d ? isWithinInterval(d, { start: dateFilter.from, end: dateFilter.to }) : false;
+            })();
 
       return matchesSearch && inPeriod;
     });
@@ -133,12 +139,32 @@ function InvestmentsPage() {
                       </div>
                     </td>
                     <td className="px-5 py-4 text-right">
-                      <button 
-                        onClick={() => { if(confirm("Excluir este lançamento?")) deleteMarketingInvestment(inv.id); }}
-                        className="p-2 hover:bg-destructive/10 text-muted-foreground hover:text-destructive rounded-lg transition-colors"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {confirmDeleteId === inv.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => { deleteMarketingInvestment(inv.id); setConfirmDeleteId(null); toast.success("Lançamento excluído."); }}
+                            className="px-2 py-1 rounded bg-destructive text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Excluir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 rounded bg-muted text-foreground text-[10px] font-bold cursor-pointer"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button 
+                          type="button"
+                          onClick={() => setConfirmDeleteId(inv.id)}
+                          className="p-2 hover:bg-destructive/10 text-muted-foreground hover:text-destructive rounded-lg transition-colors"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

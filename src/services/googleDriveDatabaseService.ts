@@ -35,6 +35,18 @@ export interface DriveFileInfo {
   url?: string;
 }
 
+export interface DriveDataSummary {
+  leads: number;
+  landingPages: number;
+  surveys: number;
+  products: number;
+  tasks: number;
+  agendaEvents: number;
+  agendaBookings: number;
+  playbooks: number;
+  totalRecords: number;
+}
+
 export interface DriveTestResult {
   success: boolean;
   message: string;
@@ -42,6 +54,8 @@ export interface DriveTestResult {
   spreadsheetName?: string;
   spreadsheetId?: string;
   folder?: string;
+  hasExistingData?: boolean;
+  dataSummary?: DriveDataSummary;
 }
 
 export interface SystemCheckpoint {
@@ -61,11 +75,12 @@ let detectedGasVersion: string | null = null;
 
 export const getDetectedGasVersion = (): string | null => detectedGasVersion;
 export const isGasDeploymentOutdated = (): boolean =>
-  Boolean(detectedGasVersion !== null && !detectedGasVersion.startsWith("3.2"));
+  Boolean(detectedGasVersion !== null && !detectedGasVersion.startsWith("3.5"));
 
 const GET_ACTIONS = new Set([
   "ping",
   "test",
+  "CHECK_DRIVE_STATE",
   "get",
   "GET_DATABASE",
   "LOAD_DATABASE",
@@ -271,9 +286,21 @@ export const executeDriveRequest = async (
   let proxyRes: Response | null = null;
   let data: any = null;
 
+  const heavyActions = new Set([
+    "FORCE_READ_SHEETS",
+    "RECOVER_FROM_SHEETS",
+    "force_read",
+    "RESET_SYSTEM",
+    "create_checkpoint",
+    "set_as_root",
+    "save",
+    "SYNC_ALL",
+  ]);
+  const defaultActionTimeout = heavyActions.has(String(payload.action || "")) ? 50000 : 15000;
+  const reqTimeoutMs = Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : defaultActionTimeout;
+
   try {
     const controller = new AbortController();
-    const reqTimeoutMs = Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : 15000;
     const timeoutId = setTimeout(() => controller.abort(), reqTimeoutMs);
     proxyRes = await fetch("/api/drive-proxy", {
       method: "POST",
@@ -329,7 +356,7 @@ export const executeDriveRequest = async (
     try {
       const action = String(payload.action || "").trim();
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const timeoutId = setTimeout(() => controller.abort(), reqTimeoutMs);
       if (GET_ACTIONS.has(action)) {
         const directUrl = new URL(cleanUrl);
         directUrl.searchParams.set("action", action);
@@ -440,6 +467,8 @@ export const testDriveConnection = async (
         spreadsheetName: res.spreadsheetName,
         spreadsheetId: res.spreadsheetId,
         folder: res.folder,
+        hasExistingData: Boolean(res.hasExistingData),
+        dataSummary: res.dataSummary,
       };
     }
 
@@ -957,50 +986,45 @@ export const forceReadSpreadsheetFromDrive = async <T>(
   );
   if (!cleanUrl) return null;
 
-  try {
-    const res = await executeDriveRequest({
-      targetUrl: cleanUrl,
-      action: "FORCE_READ_SHEETS",
-    });
-    let db =
-      res && (res.data || res.content) ? res.data || res.content : res;
+  const res = await executeDriveRequest({
+    targetUrl: cleanUrl,
+    action: "FORCE_READ_SHEETS",
+    authoritative: true,
+    clearDeletedTombstones: true,
+    timeoutMs: 50000,
+  });
 
-    if (
-      !db ||
-      typeof db !== "object" ||
-      (!Array.isArray(db.leads) && !Array.isArray(db.landingPages))
-    ) {
-      db = await fetchFromGoogleDrive<T>(cleanUrl, true);
-    }
-
-    if (db && typeof db === "object") {
-      saveLocalDatabaseRoot(db);
-      saveDriveConfig(
-        { lastSyncTimestamp: Date.now(), syncStatus: "synced" },
-        false
-      );
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("salead_drive_synced", { detail: db }));
-      }
-    }
-
-    return db as T;
-  } catch {
-    const fallbackDb = await fetchFromGoogleDrive<T>(cleanUrl);
-    if (fallbackDb && typeof fallbackDb === "object") {
-      saveLocalDatabaseRoot(fallbackDb);
-      saveDriveConfig(
-        { lastSyncTimestamp: Date.now(), syncStatus: "synced" },
-        false
-      );
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("salead_drive_synced", { detail: fallbackDb })
-        );
-      }
-    }
-    return fallbackDb;
+  if (res?.status === "error") {
+    throw new Error(res.message || "Falha ao ler todas as abas do Google Sheets.");
   }
+
+  const db =
+    res && (res.data || res.content) ? res.data || res.content : res;
+
+  if (
+    !db ||
+    typeof db !== "object" ||
+    (!Array.isArray(db.leads) && !Array.isArray(db.landingPages))
+  ) {
+    throw new Error(
+      "Resposta incompleta do Google Apps Script ao ler a planilha. Verifique se o Código.gs v3.5 foi publicado como Nova versão."
+    );
+  }
+
+  if (res?.version) {
+    detectedGasVersion = String(res.version);
+  }
+
+  saveLocalDatabaseRoot(db);
+  saveDriveConfig(
+    { lastSyncTimestamp: Date.now(), syncStatus: "synced" },
+    false
+  );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("salead_drive_synced", { detail: db }));
+  }
+
+  return db as T;
 };
 
 let syncIntervalId: any = null;
@@ -1106,6 +1130,7 @@ export const createCheckpoint = async <T>(
     targetUrl: cleanUrl,
     action: "create_checkpoint",
     data,
+    timeoutMs: 50000,
   });
 
   if (res.status === "error") throw new Error(res.message);
@@ -1142,6 +1167,7 @@ export const restoreCheckpoint = async <T>(
     targetUrl: cleanUrl,
     action: "set_as_root",
     fileName,
+    timeoutMs: 50000,
   });
 
   if (res.status === "error") throw new Error(res.message);
@@ -1398,23 +1424,35 @@ export const deleteLandingPageFromDrive = async (
     config.webappUrl || getGlobalGasConfig().WEBAPP_URL
   );
 
-  if (inMemoryDatabaseRoot && Array.isArray(inMemoryDatabaseRoot.landingPages)) {
+  if (inMemoryDatabaseRoot) {
     const idSet = new Set(idArray);
-    inMemoryDatabaseRoot.landingPages = inMemoryDatabaseRoot.landingPages.filter(
-      (p: any) => {
-        if (!p) return false;
-        if (p.id && idSet.has(p.id)) return false;
-        if (slug && p.slug && p.slug.toLowerCase() === slug.toLowerCase())
-          return false;
-        if (
-          title &&
-          (p.title || p.name) &&
-          (p.title || p.name).toLowerCase() === title.toLowerCase()
-        )
-          return false;
-        return true;
-      }
-    );
+    if (Array.isArray(inMemoryDatabaseRoot.landingPages)) {
+      inMemoryDatabaseRoot.landingPages = inMemoryDatabaseRoot.landingPages.filter(
+        (p: any) => {
+          if (!p) return false;
+          if (p.id && idSet.has(p.id)) return false;
+          if (p.slug && idSet.has(p.slug)) return false;
+          if (slug && p.slug && p.slug.toLowerCase() === slug.toLowerCase())
+            return false;
+          if (
+            title &&
+            (p.title || p.name) &&
+            (p.title || p.name).toLowerCase() === title.toLowerCase()
+          )
+            return false;
+          return true;
+        }
+      );
+    }
+    if (
+      inMemoryDatabaseRoot.activePreviewPage &&
+      (idSet.has(inMemoryDatabaseRoot.activePreviewPage.id) ||
+        (slug &&
+          inMemoryDatabaseRoot.activePreviewPage.slug?.toLowerCase() ===
+            slug.toLowerCase()))
+    ) {
+      inMemoryDatabaseRoot.activePreviewPage = null;
+    }
   }
 
   if (!cleanUrl) return null;
@@ -1448,24 +1486,34 @@ export const deleteLeadFromDrive = async (
     config.webappUrl || getGlobalGasConfig().WEBAPP_URL
   );
 
-  if (inMemoryDatabaseRoot && Array.isArray(inMemoryDatabaseRoot.leads)) {
+  if (inMemoryDatabaseRoot) {
     const idSet = new Set(idArray);
     const cleanEmail = (email || "").trim().toLowerCase();
     const cleanPhone = (whatsapp || "").replace(/\D/g, "");
-    inMemoryDatabaseRoot.leads = inMemoryDatabaseRoot.leads.filter((l: any) => {
+    const keepLead = (l: any) => {
       if (!l) return false;
-      if (l.id && idSet.has(l.id)) return false;
-      if (cleanEmail && l.email && l.email.trim().toLowerCase() === cleanEmail)
+      const lId = l.id || l["ID Lead"];
+      const lEmail = l.email || l["E-mail"] || l.Email || "";
+      const lWhats = l.whatsapp || l["WhatsApp"] || "";
+      if (lId && idSet.has(lId)) return false;
+      if (cleanEmail && lEmail && lEmail.trim().toLowerCase() === cleanEmail)
         return false;
       if (
         cleanPhone &&
         cleanPhone.length >= 8 &&
-        l.whatsapp &&
-        l.whatsapp.replace(/\D/g, "") === cleanPhone
+        lWhats &&
+        lWhats.replace(/\D/g, "") === cleanPhone
       )
         return false;
       return true;
-    });
+    };
+    if (Array.isArray(inMemoryDatabaseRoot.leads)) {
+      inMemoryDatabaseRoot.leads = inMemoryDatabaseRoot.leads.filter(keepLead);
+    }
+    if (Array.isArray(inMemoryDatabaseRoot.leads_landing_pages)) {
+      inMemoryDatabaseRoot.leads_landing_pages =
+        inMemoryDatabaseRoot.leads_landing_pages.filter(keepLead);
+    }
   }
 
   if (!cleanUrl) return null;
@@ -1606,3 +1654,74 @@ export const cleanDatabaseKeepOneInDrive = async (
     return null;
   }
 };
+
+export interface ResetSystemDriveResult {
+  checkpointFileName?: string;
+  spreadsheetBackupName?: string;
+  spreadsheetUrl?: string;
+  spreadsheetName?: string;
+  data?: any;
+  version?: string;
+}
+
+export const resetSystemInDrive = async (
+  clientBackup?: any,
+  customUrl?: string
+): Promise<ResetSystemDriveResult> => {
+  let config = getDriveConfig();
+  if (!config.webappUrl) {
+    config = await initializeSharedDriveConfig();
+  }
+  const cleanUrl = cleanWebAppUrl(
+    customUrl || config.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) {
+    throw new Error("URL do Google Apps Script não configurada.");
+  }
+
+  const res = await executeDriveRequest({
+    targetUrl: cleanUrl,
+    action: "RESET_SYSTEM",
+    clientBackup: clientBackup || inMemoryDatabaseRoot || {},
+    timestamp: new Date().toISOString(),
+    timeoutMs: 50000,
+  });
+
+  if (!res || res.status === "error") {
+    throw new Error(
+      res?.message || "Falha ao executar RESET_SYSTEM no Google Apps Script."
+    );
+  }
+
+  if (res.version) {
+    detectedGasVersion = String(res.version);
+  }
+
+  if (res.data && typeof res.data === "object") {
+    saveLocalDatabaseRoot(res.data);
+    saveDriveConfig(
+      {
+        lastSyncTimestamp: Date.now(),
+        syncStatus: "synced",
+        ...(res.spreadsheetUrl ? { spreadsheetUrl: res.spreadsheetUrl } : {}),
+        ...(res.spreadsheetName ? { spreadsheetName: res.spreadsheetName } : {}),
+      },
+      false
+    );
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("salead_drive_synced", { detail: res.data })
+      );
+    }
+  }
+
+  return {
+    checkpointFileName: res.checkpointFileName,
+    spreadsheetBackupName: res.spreadsheetBackupName,
+    spreadsheetUrl: res.spreadsheetUrl,
+    spreadsheetName: res.spreadsheetName,
+    data: res.data,
+    version: res.version,
+  };
+};
+

@@ -19,11 +19,13 @@ import {
   MapPin,
   AlertCircle,
   Image as ImageIcon,
+  Tag,
 } from "lucide-react";
 import type {
   AgendaBlock,
   AgendaDateMode,
   AgendaEvent,
+  AgendaEventCost,
   AgendaEventStatus,
   AgendaEventType,
   AgendaFormField,
@@ -33,10 +35,12 @@ import type {
 import {
   compressImageFileToDataUrl,
   DIAS_SEMANA_MAP,
+  formatCurrencyBRL,
   formatDateBR,
   generateRandomCode,
   getDefaultUnavailableMessage,
   getWeekdayKey,
+  normalizeTimeHHMM,
   slugifyText,
   WEEKDAY_OPTIONS,
 } from "@/lib/agenda-engine";
@@ -54,7 +58,7 @@ interface EventModalProps {
   initialSchedules?: AgendaSchedule[];
   initialFields?: AgendaFormField[];
   blocks?: AgendaBlock[];
-  products?: Array<{ id: string; name: string; salePrice?: number }>;
+  products?: Array<{ id: string; name: string; salePrice?: number; installments?: number }>;
   onSave: (
     evento: AgendaEvent,
     horarios: AgendaSchedule[],
@@ -121,7 +125,14 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [localOpcoes, setLocalOpcoes] = useState<string[]>([]);
   const [novaLocalOpcao, setNovaLocalOpcao] = useState("");
   const [imagemUrl, setImagemUrl] = useState("");
+  const [imgBroken, setImgBroken] = useState(false);
   const [productId, setProductId] = useState("");
+  const [produtoNome, setProdutoNome] = useState("");
+  const [produtoValorMensal, setProdutoValorMensal] = useState("");
+  const [produtoParcelas, setProdutoParcelas] = useState(1);
+  const [matriculaIsenta, setMatriculaIsenta] = useState(false);
+  const [matriculaValor, setMatriculaValor] = useState("");
+  const [outrosCustos, setOutrosCustos] = useState<Array<{ id: string; nome: string; valor: string }>>([]);
   const [exibirProdutoPublico, setExibirProdutoPublico] = useState(true);
   const [duracaoMinutos, setDuracaoMinutos] = useState(30);
   const [intervaloMinutos, setIntervaloMinutos] = useState(15);
@@ -217,7 +228,41 @@ export const EventModal: React.FC<EventModalProps> = ({
       );
       setNovaLocalOpcao("");
       setImagemUrl(eventoToEdit.imagem_url || "");
+      setImgBroken(false);
       setProductId(eventoToEdit.product_id || "");
+      const linkedProdEdit = eventoToEdit.product_id
+        ? products.find((p) => p.id === eventoToEdit.product_id)
+        : undefined;
+      setProdutoNome(eventoToEdit.produto_nome || linkedProdEdit?.name || "");
+      const editParcelas = Math.max(
+        1,
+        Math.floor(Number(eventoToEdit.produto_parcelas || linkedProdEdit?.installments) || 1)
+      );
+      setProdutoParcelas(editParcelas);
+      const editMensal = Number(eventoToEdit.produto_valor_mensal) || 0;
+      const editMatVal = Number(eventoToEdit.produto_matricula_valor) || 0;
+      const editIsento = Boolean(eventoToEdit.produto_matricula_isenta);
+      setMatriculaIsenta(editIsento);
+      setMatriculaValor(editIsento || editMatVal <= 0 ? "" : String(editMatVal));
+      const editCustos = Array.isArray(eventoToEdit.produto_outros_custos)
+        ? eventoToEdit.produto_outros_custos
+        : [];
+      setOutrosCustos(
+        editCustos.map((c, idx) => ({
+          id: c.id || `CST-${idx + 1}`,
+          nome: c.nome || "",
+          valor: Number(c.valor) > 0 ? String(c.valor) : "",
+        }))
+      );
+      if (editMensal > 0) {
+        setProdutoValorMensal(String(editMensal));
+      } else {
+        const legacyTotal = Number(eventoToEdit.produto_valor || linkedProdEdit?.salePrice) || 0;
+        const sumCustos = editCustos.reduce((acc, c) => acc + (Number(c.valor) || 0), 0);
+        const rest = Math.max(0, legacyTotal - (editIsento ? 0 : editMatVal) - sumCustos);
+        const fallbackPer = editParcelas > 1 ? Number((rest / editParcelas).toFixed(2)) : rest;
+        setProdutoValorMensal(fallbackPer > 0 ? String(fallbackPer) : "");
+      }
       setExibirProdutoPublico(eventoToEdit.exibir_produto_publico !== false);
       setDuracaoMinutos(Number(eventoToEdit.duracao_minutos || 30));
       setIntervaloMinutos(
@@ -282,7 +327,14 @@ export const EventModal: React.FC<EventModalProps> = ({
       setLocalOpcoes([]);
       setNovaLocalOpcao("");
       setImagemUrl("");
+      setImgBroken(false);
       setProductId("");
+      setProdutoNome("");
+      setProdutoValorMensal("");
+      setProdutoParcelas(1);
+      setMatriculaIsenta(false);
+      setMatriculaValor("");
+      setOutrosCustos([]);
       setExibirProdutoPublico(true);
       setDuracaoMinutos(30);
       setIntervaloMinutos(15);
@@ -376,6 +428,43 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (!eventoToEdit) return [];
     return blocks.filter((b) => b.id_evento === eventoToEdit.id_evento);
   }, [blocks, eventoToEdit]);
+
+  const valorMensalNum = Math.max(0, Number(String(produtoValorMensal).replace(",", ".")) || 0);
+  const parcelasNum = Math.max(1, Math.floor(Number(produtoParcelas) || 1));
+  const parcelasTotalCalculado = Number((valorMensalNum * parcelasNum).toFixed(2));
+  const matriculaValorNum = matriculaIsenta
+    ? 0
+    : Number(Math.max(0, Number(String(matriculaValor).replace(",", ".")) || 0).toFixed(2));
+  const outrosCustosNormalizados: AgendaEventCost[] = outrosCustos
+    .map((c) => ({
+      id: c.id,
+      nome: c.nome.trim(),
+      valor: Number(Math.max(0, Number(String(c.valor).replace(",", ".")) || 0).toFixed(2)),
+    }))
+    .filter((c) => c.nome.length > 0 || c.valor > 0);
+  const outrosCustosTotalCalculado = Number(
+    outrosCustosNormalizados.reduce((acc, c) => acc + c.valor, 0).toFixed(2)
+  );
+  const valorTotalCalculado = Number(
+    (matriculaValorNum + parcelasTotalCalculado + outrosCustosTotalCalculado).toFixed(2)
+  );
+
+  const handleAdicionarOutroCusto = (nomeSugerido: string = "") => {
+    setOutrosCustos((prev) => [
+      ...prev,
+      { id: `CST-${generateRandomCode(4)}`, nome: nomeSugerido, valor: "" },
+    ]);
+  };
+
+  const handleAtualizarOutroCusto = (id: string, campo: "nome" | "valor", val: string) => {
+    setOutrosCustos((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, [campo]: val } : item))
+    );
+  };
+
+  const handleRemoverOutroCusto = (id: string) => {
+    setOutrosCustos((prev) => prev.filter((item) => item.id !== id));
+  };
 
   if (!isOpen) return null;
 
@@ -692,10 +781,23 @@ export const EventModal: React.FC<EventModalProps> = ({
       return;
     }
 
+    for (const s of activeSchedules) {
+      const hi = normalizeTimeHHMM(s.hora_inicio) || s.hora_inicio;
+      const hf = normalizeTimeHHMM(s.hora_fim) || s.hora_fim;
+      if (!hi || !hf || hf <= hi) {
+        setActiveTab("disponibilidade");
+        setFormErro(`Horário inválido (${hi || "--"} às ${hf || "--"}). O horário final deve ser maior que o inicial.`);
+        toast.error("Corrija os horários inválidos.");
+        return;
+      }
+    }
+
     const validSchedules = schedules
       .map((s) => ({
         ...s,
         id_evento: eventId,
+        hora_inicio: normalizeTimeHHMM(s.hora_inicio) || s.hora_inicio,
+        hora_fim: normalizeTimeHHMM(s.hora_fim) || s.hora_fim,
         dias_aplicaveis: Array.isArray(s.dias_aplicaveis) ? s.dias_aplicaveis : [],
       }))
       .filter((s) => s.dias_aplicaveis.length > 0);
@@ -740,6 +842,13 @@ export const EventModal: React.FC<EventModalProps> = ({
           : Math.max(1, Number(diasAntecedenciaMax) || 30),
       imagem_url: imagemUrl.trim() || undefined,
       product_id: productId || undefined,
+      produto_nome: produtoNome.trim() || undefined,
+      produto_valor_mensal: valorMensalNum,
+      produto_parcelas: parcelasNum,
+      produto_matricula_isenta: matriculaIsenta || matriculaValorNum <= 0,
+      produto_matricula_valor: matriculaIsenta ? 0 : matriculaValorNum,
+      produto_outros_custos: outrosCustosNormalizados,
+      produto_valor: valorTotalCalculado,
       exibir_produto_publico: exibirProdutoPublico,
       label_local: labelLocal.trim() || undefined,
       local_opcoes: localOpcoes.length > 0 ? localOpcoes : undefined,
@@ -900,16 +1009,21 @@ export const EventModal: React.FC<EventModalProps> = ({
                     Logo / Imagem do Evento (fica à frente do nome na página pública)
                   </label>
                   <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                    {imagemUrl ? (
+                    {imagemUrl && !imgBroken ? (
                       <div className="relative group shrink-0">
                         <img
                           src={imagemUrl}
                           alt="Logo do Evento"
+                          referrerPolicy="no-referrer"
+                          onError={() => setImgBroken(true)}
                           className="w-14 h-14 rounded-xl object-cover border border-border shadow-xs bg-background"
                         />
                         <button
                           type="button"
-                          onClick={() => setImagemUrl("")}
+                          onClick={() => {
+                            setImagemUrl("");
+                            setImgBroken(false);
+                          }}
                           className="absolute -top-1.5 -right-1.5 p-1 bg-rose-600 hover:bg-rose-500 text-white rounded-full shadow-xs cursor-pointer"
                           title="Remover imagem"
                         >
@@ -919,7 +1033,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                     ) : (
                       <div className="w-14 h-14 rounded-xl border border-dashed border-border flex flex-col items-center justify-center text-muted-foreground shrink-0 bg-background">
                         <ImageIcon className="w-5 h-5 opacity-60" />
-                        <span className="text-[9px] mt-0.5">Sem logo</span>
+                        <span className="text-[9px] mt-0.5">{imgBroken ? "URL inválida" : "Sem logo"}</span>
                       </div>
                     )}
                     <div className="flex-1 w-full space-y-1.5">
@@ -927,7 +1041,10 @@ export const EventModal: React.FC<EventModalProps> = ({
                         <input
                           type="text"
                           value={imagemUrl}
-                          onChange={(e) => setImagemUrl(e.target.value)}
+                          onChange={(e) => {
+                            setImagemUrl(e.target.value);
+                            setImgBroken(false);
+                          }}
                           placeholder="Cole a URL da imagem (https://...) ou escolha um arquivo..."
                           className="flex-1 px-3 py-2 rounded-lg border border-border bg-background text-xs focus:outline-none focus:ring-2 focus:ring-primary/20"
                         />
@@ -944,6 +1061,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                               try {
                                 const compressed = await compressImageFileToDataUrl(file, 256, 0.82);
                                 setImagemUrl(compressed);
+                                setImgBroken(false);
                                 toast.success("Imagem carregada!");
                               } catch (err: any) {
                                 toast.error(err?.message || "Erro ao processar a imagem.");
@@ -991,7 +1109,24 @@ export const EventModal: React.FC<EventModalProps> = ({
                     </label>
                     <select
                       value={productId}
-                      onChange={(e) => setProductId(e.target.value)}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setProductId(nextId);
+                        if (nextId) {
+                          const found = products.find((p) => p.id === nextId);
+                          if (found) {
+                            if (!produtoNome.trim()) setProdutoNome(found.name);
+                            const inst = Math.max(1, Math.floor(Number(found.installments) || 1));
+                            if (found.installments && produtoParcelas === 1) {
+                              setProdutoParcelas(inst);
+                            }
+                            if (!produtoValorMensal && Number(found.salePrice || 0) > 0) {
+                              const per = Number((Number(found.salePrice) / inst).toFixed(2));
+                              setProdutoValorMensal(String(per));
+                            }
+                          }
+                        }
+                      }}
                       className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
                     >
                       <option value="">Sem vínculo direto</option>
@@ -1001,6 +1136,201 @@ export const EventModal: React.FC<EventModalProps> = ({
                         </option>
                       ))}
                     </select>
+                  </div>
+                </div>
+
+                {/* Produto, Parcelamento & Custos (CRM) */}
+                <div className="space-y-3.5 p-4 rounded-xl border border-emerald-500/25 bg-emerald-500/5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Tag className="w-4 h-4 text-emerald-500" />
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                        Produto, Parcelamento &amp; Valor Final (CRM)
+                      </h4>
+                    </div>
+                    {valorTotalCalculado > 0 && (
+                      <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        Total: {formatCurrencyBRL(valorTotalCalculado)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-5 space-y-1">
+                      <label className="text-[11px] font-bold uppercase text-muted-foreground">
+                        Produto / Serviço Atrelado
+                      </label>
+                      <input
+                        type="text"
+                        value={produtoNome}
+                        onChange={(e) => setProdutoNome(e.target.value)}
+                        placeholder="Ex: Mentoria Comercial 90 Dias"
+                        className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 space-y-1">
+                      <label className="text-[11px] font-bold uppercase text-muted-foreground">
+                        Valor Mensal / Parcela (R$)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={produtoValorMensal}
+                        onChange={(e) => setProdutoValorMensal(e.target.value)}
+                        placeholder="1000.00"
+                        className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-mono tabular-nums"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-1">
+                      <label className="text-[11px] font-bold uppercase text-muted-foreground">
+                        Parcelas (x)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={produtoParcelas}
+                        onChange={(e) => setProdutoParcelas(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-mono tabular-nums"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-1">
+                      <label className="text-[11px] font-bold uppercase text-muted-foreground">
+                        Valor Final
+                      </label>
+                      <div
+                        title="Matrícula + Total de Parcelas + Outros Custos"
+                        className="w-full rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 truncate tabular-nums"
+                      >
+                        {formatCurrencyBRL(valorTotalCalculado)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Matrícula + Outros Custos */}
+                  <div className="p-3 rounded-xl border border-border bg-background/80 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-foreground">Matrícula</span>
+                        <div className="inline-flex rounded-lg border border-border overflow-hidden text-[11px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setMatriculaIsenta(false)}
+                            className={cn(
+                              "px-2.5 py-1 transition-colors cursor-pointer",
+                              !matriculaIsenta
+                                ? "bg-emerald-600 text-white"
+                                : "bg-background text-muted-foreground hover:bg-muted"
+                            )}
+                          >
+                            Tem matrícula
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMatriculaIsenta(true)}
+                            className={cn(
+                              "px-2.5 py-1 border-l border-border transition-colors cursor-pointer",
+                              matriculaIsenta
+                                ? "bg-foreground text-background"
+                                : "bg-background text-muted-foreground hover:bg-muted"
+                            )}
+                          >
+                            Isento
+                          </button>
+                        </div>
+                      </div>
+                      {matriculaIsenta ? (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-muted text-muted-foreground text-xs font-semibold font-mono tabular-nums">
+                          ISENTO (R$ 0,00)
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-medium text-muted-foreground whitespace-nowrap">
+                            Valor (R$):
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={matriculaValor}
+                            onChange={(e) => setMatriculaValor(e.target.value)}
+                            placeholder="150.00"
+                            className="w-32 px-2.5 py-1.5 rounded-lg border border-border bg-background text-xs font-mono tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-2.5 border-t border-border/60 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-foreground">
+                          Outros Custos <span className="font-normal text-muted-foreground">(opcional)</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {["Material", "Certificação", "Uniforme"].map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => handleAdicionarOutroCusto(sug)}
+                              className="px-2 py-0.5 rounded-md bg-muted/60 border border-border hover:border-orange-400 text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                            >
+                              + {sug}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => handleAdicionarOutroCusto("")}
+                            className="px-2.5 py-1 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Adicionar custo</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {outrosCustos.length > 0 && (
+                        <div className="space-y-2">
+                          {outrosCustos.map((custo) => (
+                            <div
+                              key={custo.id}
+                              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={custo.nome}
+                                onChange={(e) =>
+                                  handleAtualizarOutroCusto(custo.id, "nome", e.target.value)
+                                }
+                                placeholder="Ex: Material didático, Certificação..."
+                                className="flex-1 px-2.5 py-1.5 rounded-lg border border-border bg-background text-xs"
+                              />
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={custo.valor}
+                                  onChange={(e) =>
+                                    handleAtualizarOutroCusto(custo.id, "valor", e.target.value)
+                                  }
+                                  placeholder="0.00"
+                                  className="w-28 px-2.5 py-1.5 rounded-lg border border-border bg-background text-xs font-mono tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoverOutroCusto(custo.id)}
+                                  className="p-1.5 text-muted-foreground hover:text-destructive cursor-pointer"
+                                  title="Remover custo"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1208,7 +1538,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-4">
-                    {productId && (
+                    {(productId || valorTotalCalculado > 0 || produtoNome.trim().length > 0) && (
                       <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs cursor-pointer">
                         <input
                           type="checkbox"

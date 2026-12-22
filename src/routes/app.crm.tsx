@@ -3,10 +3,17 @@ import { useData } from "@/hooks/use-data";
 import { 
   Search, Plus, LayoutGrid, List, Users as UsersIcon, ChevronDown, Eye, Calendar, Lock, Ban, Layers,
   Phone, Mail, MessageCircle, ArrowRight, CheckCircle2, Clock, Sparkles, Settings2, ArrowRightLeft,
-  ArrowDownToLine, GitFork, Globe
+  ArrowDownToLine, GitFork, Globe, RotateCcw
 } from "lucide-react";
 import { useState, useMemo, useEffect } from "react";
 import { cn, formatCurrency, formatPipelineDisplayName } from "@/lib/utils";
+import {
+  formatDateBR,
+  isBookingDayExpired,
+  normalizeIsoDate,
+  normalizeTimeHHMM,
+} from "@/lib/agenda-engine";
+import type { AgendaBooking } from "@/types/agenda";
 import { LeadDrawer } from "@/components/crm/lead-drawer";
 import { NewLeadModal } from "@/components/crm/new-lead-modal";
 import { KanbanCard } from "@/components/crm/kanban-card";
@@ -32,7 +39,7 @@ export const Route = createFileRoute("/app/crm")({
 });
 
 function CRMPage() {
-  const { leads, updateLead, deleteLead, addLead, addTask, pipelines, rolePermissions, users, currentUser, initialized, dateFilter, leadRoutingConfig, agendaEvents, agendaBookings, distributeLeadsByRoutingConfig } = useData();
+  const { leads, updateLead, deleteLead, addLead, addTask, pipelines, rolePermissions, users, currentUser, initialized, dateFilter, leadRoutingConfig, agendaEvents, agendaBookings, agendaSchedules, distributeLeadsByRoutingConfig } = useData();
   const { leadId: paramLeadId } = useSearch({ from: "/app/crm" });
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
@@ -47,10 +54,68 @@ function CRMPage() {
   const [taskModalLead, setTaskModalLead] = useState<string | null>(null);
   const [activePipelineId, setActivePipelineId] = useState<string>("");
   const [activeEventFilter, setActiveEventFilter] = useState<string>("all");
+  const [agendaDateFilter, setAgendaDateFilter] = useState<string>("todas");
+  const [agendaHourFilter, setAgendaHourFilter] = useState<string>("todos");
+  const [agendaStatusFilter, setAgendaStatusFilter] = useState<string>("todos");
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [isSendingToSdr, setIsSendingToSdr] = useState(false);
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
+
+  const findBookingForLead = (l: any): AgendaBooking | undefined => {
+    if (!l || !agendaBookings?.length) return undefined;
+    if (l.metadata?.bookingId) {
+      const direct = agendaBookings.find((b) => b.id_agendamento === l.metadata.bookingId);
+      if (direct) return direct;
+    }
+    const normEmail = String(l.email || "").trim().toLowerCase();
+    const normPhone = String(l.whatsapp || "").replace(/\D/g, "");
+    const candidates = agendaBookings.filter(
+      (b) =>
+        b.id_lead === l.id ||
+        (normEmail && b.lead_email && b.lead_email.toLowerCase() === normEmail) ||
+        (normPhone && b.lead_whatsapp && b.lead_whatsapp.replace(/\D/g, "") === normPhone)
+    );
+    if (candidates.length === 0) return undefined;
+    return [...candidates].sort((a, b) => {
+      const cancA = a.status === "CANCELADO" ? 1 : 0;
+      const cancB = b.status === "CANCELADO" ? 1 : 0;
+      if (cancA !== cancB) return cancA - cancB;
+      const keyA = `${normalizeIsoDate(a.data_agendamento)} ${normalizeTimeHHMM(a.hora_inicio)}`;
+      const keyB = `${normalizeIsoDate(b.data_agendamento)} ${normalizeTimeHHMM(b.hora_inicio)}`;
+      return keyB.localeCompare(keyA);
+    })[0];
+  };
+
+  const getEffectiveBookingStatus = (agd?: AgendaBooking): string => {
+    if (!agd) return "";
+    if (
+      agd.status === "CONFIRMADO" &&
+      isBookingDayExpired(
+        { agendaEvents, agendaSchedules } as any,
+        agd.data_agendamento,
+        agd.id_evento,
+        agd.hora_fim || agd.hora_inicio
+      )
+    ) {
+      return "NO_SHOW";
+    }
+    return agd.status || "CONFIRMADO";
+  };
+
+  const handleSelectEventFilter = (val: string) => {
+    setActiveEventFilter(val);
+    setAgendaDateFilter("todas");
+    setAgendaHourFilter("todos");
+  };
+
+  const handleClearAgendaFilters = () => {
+    setActiveEventFilter("all");
+    setAgendaDateFilter("todas");
+    setAgendaHourFilter("todos");
+    setAgendaStatusFilter("todos");
+    setSelectedLeadIds([]);
+  };
 
   const doesLeadMatchAgendaEvent = (l: any, evId: string, evNome: string, evSlug?: string) => {
     if (!l) return false;
@@ -219,22 +284,20 @@ function CRMPage() {
     });
   }, [leads, activeEventFilter, agendaEventOptions, agendaBookings]);
 
-  const filteredLeads = useMemo(() => {
+  // Base leads matching pipeline/global date/search/owner/event BEFORE Agenda date/hour/status filters
+  const basePipelineLeads = useMemo(() => {
     const fromDate = dateFilter.from;
     const toDate = dateFilter.to;
 
     return leads.filter(l => {
-      // SÓ MOSTRA LEADS ATIVOS NO CRM (robusto para aceitar ativo, Ativo, Ativa ou indefinido)
       const st = String(l.status || "Ativo").trim().toLowerCase();
       if (st === "inativo" || st === "desativado" || st === "bloqueado") return false;
 
-      // Filtra por pipeline ativa (fallback para prospection se não definido)
       const leadPipe = l.pipelineId || "prospection";
       if (activePipelineId && leadPipe !== activePipelineId && activePipelineId !== "all") {
         return false;
       }
 
-      // Validação de data segura (suporta datas BR DD-MM-YYYY e considera data de transferência/movimentação)
       if (dateFilter.type !== "all" && fromDate instanceof Date && toDate instanceof Date) {
         const createdDate = parseFlexibleDate(l.createdAt || (l as any).created_at);
         const movedDate = parseFlexibleDate(l.dataTransferencia || l.dataMovimentacao || (l as any).updatedAt || (l as any).updated_at);
@@ -245,13 +308,115 @@ function CRMPage() {
         }
       }
 
-      const matchesSearch = [l.name, l.company, l.source, l.email, l.whatsapp, l.metadata?.eventName].some(v => v?.toLowerCase().includes(search.toLowerCase()));
+      const agd = findBookingForLead(l);
+      const q = search.toLowerCase();
+      const matchesSearch =
+        !q ||
+        [l.name, l.company, l.source, l.email, l.whatsapp, l.metadata?.eventName, agd?.protocolo, agd?.local, agd?.evento_nome]
+          .some((v) => v?.toLowerCase().includes(q));
       const matchesOwner = selectedOwner === "all" || l.owner === selectedOwner;
       const matchesEvent = matchesActiveEvent(l);
-      
+
       return matchesSearch && matchesOwner && matchesEvent;
     });
   }, [leads, search, selectedOwner, dateFilter, activePipelineId, activeEventFilter, agendaEventOptions, agendaBookings]);
+
+  const hasAgendaLeadsInView = useMemo(() => {
+    if (activeEventFilter.startsWith("agenda:")) return true;
+    return basePipelineLeads.some((l) => {
+      if (findBookingForLead(l)) return true;
+      if (l.metadata?.eventId || l.metadata?.eventSlug) return true;
+      const src = String(l.source || "");
+      return src.startsWith("Agenda") || src.startsWith("Lista de Espera");
+    });
+  }, [activeEventFilter, basePipelineLeads, agendaBookings]);
+
+  const datasDisponiveisAgenda = useMemo(() => {
+    const set = new Set<string>();
+    basePipelineLeads.forEach((l) => {
+      const agd = findBookingForLead(l);
+      const dt = normalizeIsoDate(agd?.data_agendamento || l.metadata?.calendarEvent?.date || "");
+      if (dt) set.add(dt);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [basePipelineLeads, agendaBookings]);
+
+  const horariosAgendaFiltro = useMemo(() => {
+    const slotMap = new Map<string, { hora_inicio: string; hora_fim: string; count: number }>();
+    const selectedEventId = activeEventFilter.startsWith("agenda:")
+      ? activeEventFilter.slice("agenda:".length)
+      : null;
+
+    if (selectedEventId) {
+      (agendaSchedules || [])
+        .filter((h) => h.id_evento === selectedEventId && h.ativo !== false)
+        .forEach((h) => {
+          const hi = normalizeTimeHHMM(h.hora_inicio) || h.hora_inicio;
+          const hf = normalizeTimeHHMM(h.hora_fim) || h.hora_fim || hi;
+          if (hi && !slotMap.has(hi)) {
+            slotMap.set(hi, { hora_inicio: hi, hora_fim: hf, count: 0 });
+          }
+        });
+    } else if (hasAgendaLeadsInView) {
+      const relevantEventIds = new Set<string>();
+      basePipelineLeads.forEach((l) => {
+        const agd = findBookingForLead(l);
+        if (agd?.id_evento) relevantEventIds.add(agd.id_evento);
+        else if (l.metadata?.eventId) relevantEventIds.add(l.metadata.eventId);
+      });
+      (agendaSchedules || [])
+        .filter((h) => h.ativo !== false && (relevantEventIds.size === 0 || relevantEventIds.has(h.id_evento)))
+        .forEach((h) => {
+          const hi = normalizeTimeHHMM(h.hora_inicio) || h.hora_inicio;
+          const hf = normalizeTimeHHMM(h.hora_fim) || h.hora_fim || hi;
+          if (hi && !slotMap.has(hi)) {
+            slotMap.set(hi, { hora_inicio: hi, hora_fim: hf, count: 0 });
+          }
+        });
+    }
+
+    basePipelineLeads.forEach((l) => {
+      const agd = findBookingForLead(l);
+      const rawDate = agd?.data_agendamento || l.metadata?.calendarEvent?.date || "";
+      const rawStart = agd?.hora_inicio || l.metadata?.calendarEvent?.startTime || "";
+      const rawEnd = agd?.hora_fim || l.metadata?.calendarEvent?.endTime || rawStart;
+      const dataIso = normalizeIsoDate(rawDate);
+      const hi = normalizeTimeHHMM(rawStart);
+      const hf = normalizeTimeHHMM(rawEnd) || hi;
+      if (!hi) return;
+      if (agendaDateFilter !== "todas" && dataIso !== agendaDateFilter) return;
+      const existing = slotMap.get(hi);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        slotMap.set(hi, { hora_inicio: hi, hora_fim: hf, count: 1 });
+      }
+    });
+
+    return Array.from(slotMap.values()).sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+  }, [activeEventFilter, agendaDateFilter, agendaSchedules, basePipelineLeads, agendaBookings, hasAgendaLeadsInView]);
+
+  const filteredLeads = useMemo(() => {
+    return basePipelineLeads.filter((l) => {
+      const agd = findBookingForLead(l);
+      const rawDate = agd?.data_agendamento || l.metadata?.calendarEvent?.date || "";
+      const rawHour = agd?.hora_inicio || l.metadata?.calendarEvent?.startTime || "";
+
+      if (agendaDateFilter !== "todas" || agendaHourFilter !== "todos") {
+        const dataIso = normalizeIsoDate(rawDate);
+        const hi = normalizeTimeHHMM(rawHour);
+        if (agendaDateFilter !== "todas" && dataIso !== agendaDateFilter) return false;
+        if (agendaHourFilter !== "todos" && hi !== agendaHourFilter) return false;
+      }
+
+      if (agendaStatusFilter !== "todos") {
+        const effStatus = getEffectiveBookingStatus(agd);
+        if (!effStatus || effStatus !== agendaStatusFilter) return false;
+      }
+
+      return true;
+    });
+  }, [basePipelineLeads, agendaDateFilter, agendaHourFilter, agendaStatusFilter, agendaBookings, agendaEvents, agendaSchedules]);
 
   if (!initialized) return <div className="p-8 text-center font-black animate-pulse">Sincronizando Pipelines...</div>;
 
@@ -323,184 +488,322 @@ function CRMPage() {
 
   return (
     <div className="h-[calc(100vh-64px)] flex flex-col bg-muted/10">
-      <div className="p-4 md:p-6 border-b border-border bg-card flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-4 w-full lg:w-auto">
-          {/* Seletor de Pipeline */}
-          <div className="flex items-center gap-2">
-            <div className="relative group">
-              <Layers className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-primary" />
-              <select 
-                value={activePipelineId}
-                onChange={(e) => setActivePipelineId(e.target.value)}
-                className="pl-9 pr-10 py-2.5 bg-primary/5 border border-primary/20 rounded-xl text-xs font-black uppercase tracking-widest appearance-none focus:outline-none hover:bg-primary/10 transition-all cursor-pointer shadow-sm w-36 sm:w-40 truncate"
-                disabled={visiblePipelines.length === 0}
-              >
-                <option value="all">Todos os Funis</option>
-                {visiblePipelines.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {formatPipelineDisplayName(p.name, p.functionRole)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3 w-3 text-primary pointer-events-none" />
-            </div>
-
-            {/* Seletor de Evento da Agenda / LP / Origem para filtrar o Kanban */}
-            <div className="relative group">
-              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-primary" />
-              <select 
-                value={activeEventFilter}
-                onChange={(e) => setActiveEventFilter(e.target.value)}
-                className="pl-9 pr-10 py-2.5 bg-card border border-border rounded-xl text-xs font-bold uppercase tracking-wider appearance-none focus:outline-none hover:bg-muted/80 transition-all cursor-pointer shadow-sm max-w-[260px]"
-              >
-                <option value="all">Evento / LP (Todos)</option>
-                {agendaEventOptions.length > 0 && (
-                  <optgroup label="Eventos da Agenda">
-                    {agendaEventOptions.map((ev) => (
-                      <option key={ev.id} value={`agenda:${ev.id}`}>
-                        {ev.nome} ({ev.count})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {availableOrigins.length > 0 && (
-                  <optgroup label="Landing Pages e Origens">
-                    {availableOrigins.map((ev) => (
-                      <option key={ev} value={`origin:${ev}`}>{ev}</option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground pointer-events-none" />
-            </div>
-
+      {/* Barra Principal do CRM — Linha única compacta */}
+      <div className="px-4 py-2.5 border-b border-border bg-card flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0 flex-wrap lg:flex-nowrap">
+          {/* Alternar Kanban / Lista */}
+          <div className="flex items-center bg-muted rounded-lg p-0.5 border border-border shrink-0 h-8">
             <button
-              onClick={() => setShowPipelineModal(true)}
-              className="p-2.5 rounded-xl border border-border bg-card hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-all cursor-pointer shadow-sm flex items-center gap-1.5 text-xs font-bold"
-              title="Gerenciar Pipelines, Etapas e SLAs"
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              title="Visualização em Kanban"
+              aria-label="Visualização em Kanban"
+              className={cn(
+                "h-7 w-7 grid place-items-center rounded-md transition-all cursor-pointer",
+                viewMode === 'kanban' ? "bg-card shadow-2xs text-primary" : "text-muted-foreground hover:text-foreground"
+              )}
             >
-              <Settings2 className="h-4 w-4 text-primary" />
-              <span className="hidden sm:inline">Configurar Funis</span>
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              title="Visualização em Lista"
+              aria-label="Visualização em Lista"
+              className={cn(
+                "h-7 w-7 grid place-items-center rounded-md transition-all cursor-pointer",
+                viewMode === 'list' ? "bg-card shadow-2xs text-primary" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <List className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="h-6 w-px bg-border hidden sm:block" />
-
-          <div className="flex items-center bg-muted rounded-xl p-1 border border-border">
-            <button onClick={() => setViewMode('kanban')} className={cn("p-2 rounded-lg transition-all", viewMode === 'kanban' ? "bg-card shadow-sm text-primary" : "text-muted-foreground")}><LayoutGrid className="h-4 w-4" /></button>
-            <button onClick={() => setViewMode('list')} className={cn("p-2 rounded-lg transition-all", viewMode === 'list' ? "bg-card shadow-sm text-primary" : "text-muted-foreground")}><List className="h-4 w-4" /></button>
+          {/* Seletor de Pipeline */}
+          <div className="relative shrink-0">
+            <Layers className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-primary pointer-events-none" />
+            <select
+              value={activePipelineId}
+              onChange={(e) => setActivePipelineId(e.target.value)}
+              aria-label="Selecionar Funil"
+              className="h-8 pl-7 pr-6 bg-primary/5 border border-primary/20 rounded-lg text-[11px] font-extrabold uppercase tracking-wide appearance-none focus:outline-none hover:bg-primary/10 transition-colors cursor-pointer w-[132px] 2xl:w-[160px] truncate"
+              disabled={visiblePipelines.length === 0}
+            >
+              <option value="all">Todos os Funis</option>
+              {visiblePipelines.map(p => (
+                <option key={p.id} value={p.id}>
+                  {formatPipelineDisplayName(p.name, p.functionRole)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 text-primary pointer-events-none" />
           </div>
+
+          {/* Seletor de Evento da Agenda / LP / Origem */}
+          <div className="relative shrink-0">
+            <Calendar className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-primary pointer-events-none" />
+            <select
+              value={activeEventFilter}
+              onChange={(e) => handleSelectEventFilter(e.target.value)}
+              aria-label="Filtrar por Evento ou Landing Page"
+              className="h-8 pl-7 pr-6 bg-card border border-border rounded-lg text-[11px] font-semibold appearance-none focus:outline-none hover:bg-muted/60 transition-colors cursor-pointer w-[165px] 2xl:w-[220px] truncate"
+            >
+              <option value="all">Evento / LP (Todos)</option>
+              {agendaEventOptions.length > 0 && (
+                <optgroup label="Eventos da Agenda">
+                  {agendaEventOptions.map((ev) => (
+                    <option key={ev.id} value={`agenda:${ev.id}`}>
+                      {ev.nome} ({ev.count})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {availableOrigins.length > 0 && (
+                <optgroup label="Landing Pages e Origens">
+                  {availableOrigins.map((ev) => (
+                    <option key={ev} value={`origin:${ev}`}>{ev}</option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground pointer-events-none" />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowPipelineModal(true)}
+            className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-muted/80 text-muted-foreground hover:text-foreground transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0"
+            title="Configurar Funis, Etapas e SLAs"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span>Funis</span>
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
-          <div className="relative flex-1 sm:flex-none">
-            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input placeholder="Buscar..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2 bg-muted/50 border border-border rounded-xl text-sm focus:ring-2 focus:ring-primary/20 sm:w-48 lg:w-64" />
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:flex-nowrap">
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+            <input
+              placeholder="Buscar..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-8 pl-8 pr-3 bg-muted/50 border border-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 w-36 lg:w-40 2xl:w-56"
+            />
           </div>
 
-          {/* Botão de puxar lead da base direto para o funil selecionado */}
-          <button 
+          <button
+            type="button"
             onClick={() => setShowPullLeadModal(true)}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-sm hover:scale-102 active:scale-95 transition-all cursor-pointer shrink-0"
+            className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="Buscar e puxar leads liberados da base para este pipeline"
           >
-            <ArrowDownToLine className="h-4 w-4" />
-            <span className="hidden sm:inline">Puxar da Base</span>
+            <ArrowDownToLine className="h-3.5 w-3.5 shrink-0" />
+            <span>Puxar da Base</span>
           </button>
 
-          {/* Botão para regras de distribuição e entrada */}
-          <button 
+          <button
+            type="button"
             onClick={() => setShowRoutingModal(true)}
-            className="h-10 px-3.5 rounded-xl border border-border bg-card hover:bg-muted/80 text-foreground text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-sm transition-all cursor-pointer shrink-0"
+            className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-muted/80 text-foreground text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="Configurar quem recebe os novos leads da base (LDR, SDR, Seller)"
           >
-            <GitFork className="h-4 w-4 text-primary" />
-            <span className="hidden md:inline">Distribuição</span>
+            <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span>Distribuição</span>
             {leadRoutingConfig?.enabled && (
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
             )}
           </button>
 
-          <button onClick={() => setShowNewLeadModal(true)} className="bg-primary text-primary-foreground h-10 px-5 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-elegant hover:scale-105 transition-transform shrink-0 cursor-pointer">
-            <Plus className="h-4 w-4" /> NOVO
+          <button
+            type="button"
+            onClick={() => setShowNewLeadModal(true)}
+            className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[11px] font-bold flex items-center gap-1.5 shadow-2xs hover:opacity-95 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span>Novo</span>
           </button>
         </div>
       </div>
 
-      {/* Barra de seleção e ação rápida para Evento selecionado / leads selecionados */}
-      {(activeEventFilter !== "all" || selectedLeadIds.length > 0) && (
-        <div className="px-4 md:px-6 py-2.5 bg-amber-500/10 border-b border-amber-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Calendar className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            {activeEventFilter !== "all" ? (
-              <span className="font-bold text-foreground">
-                Filtro ativo:{" "}
-                <strong className="text-amber-700 dark:text-amber-300">
-                  {activeEventFilter.startsWith("agenda:")
-                    ? agendaEventOptions.find((e) => e.id === activeEventFilter.slice(7))?.nome || "Evento"
-                    : activeEventFilter.replace("origin:", "")}
-                </strong>{" "}
-                · {filteredLeads.length} neste funil ({eventLeadsAcrossAllPipelines.length} no total)
-              </span>
-            ) : (
-              <span className="font-bold text-foreground">
-                {selectedLeadIds.length} lead(s) selecionado(s)
-              </span>
-            )}
-            {activeEventFilter !== "all" &&
-              activePipelineId !== "all" &&
-              eventLeadsAcrossAllPipelines.length > filteredLeads.length && (
-                <button
-                  type="button"
-                  onClick={() => setActivePipelineId("all")}
-                  className="px-2.5 py-1 rounded-lg bg-background border border-border text-[11px] font-bold hover:bg-muted transition-colors cursor-pointer"
+      {/* Faixa Unificada da Agenda Ativa: Data, Horário, Status, Slots 1-clique e Ações do Evento */}
+      {(hasAgendaLeadsInView || activeEventFilter !== "all" || selectedLeadIds.length > 0) && (
+        <div className="px-4 py-1.5 bg-muted/30 border-b border-border flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {hasAgendaLeadsInView && (
+              <>
+                <select
+                  value={agendaDateFilter}
+                  onChange={(e) => {
+                    setAgendaDateFilter(e.target.value);
+                    setAgendaHourFilter("todos");
+                  }}
+                  aria-label="Filtrar por Data do Agendamento"
+                  className="h-7 px-2 bg-card border border-border rounded-md text-[11px] font-semibold focus:outline-none hover:bg-muted/80 cursor-pointer max-w-[130px]"
                 >
-                  Ver todos os {eventLeadsAcrossAllPipelines.length} em Todos os Funis
-                </button>
-              )}
+                  <option value="todas">Todas Datas</option>
+                  {datasDisponiveisAgenda.map((dt) => (
+                    <option key={dt} value={dt}>
+                      {formatDateBR(dt)}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={agendaHourFilter}
+                  onChange={(e) => setAgendaHourFilter(e.target.value)}
+                  aria-label="Filtrar por Horário do Agendamento"
+                  className="h-7 px-2 bg-card border border-border rounded-md text-[11px] font-mono font-semibold focus:outline-none hover:bg-muted/80 cursor-pointer max-w-[130px] tabular-nums"
+                >
+                  <option value="todos">Todos Horários</option>
+                  {horariosAgendaFiltro.map((slot) => (
+                    <option key={slot.hora_inicio} value={slot.hora_inicio}>
+                      {slot.hora_inicio} ({slot.count})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={agendaStatusFilter}
+                  onChange={(e) => setAgendaStatusFilter(e.target.value)}
+                  aria-label="Filtrar por Status do Atendimento"
+                  className="h-7 px-2 bg-card border border-border rounded-md text-[11px] font-semibold focus:outline-none hover:bg-muted/80 cursor-pointer max-w-[140px]"
+                >
+                  <option value="todos">Todos Status</option>
+                  <option value="CONFIRMADO">Confirmado</option>
+                  <option value="REALIZADO">Realizado</option>
+                  <option value="NO_SHOW">Não compareceu</option>
+                  <option value="CANCELADO">Cancelou</option>
+                </select>
+
+                {horariosAgendaFiltro.length > 0 && (
+                  <>
+                    <div className="h-4 w-px bg-border mx-0.5 hidden sm:block" />
+                    <Clock className="h-3.5 w-3.5 text-orange-500 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setAgendaHourFilter("todos")}
+                      className={cn(
+                        "h-7 px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer tabular-nums whitespace-nowrap",
+                        agendaHourFilter === "todos"
+                          ? "bg-orange-600 text-white border-orange-600 shadow-2xs"
+                          : "bg-card text-foreground border-border hover:border-orange-400"
+                      )}
+                    >
+                      Todos (
+                      {
+                        basePipelineLeads.filter((l) => {
+                          if (agendaDateFilter === "todas") return true;
+                          const agd = findBookingForLead(l);
+                          return (
+                            normalizeIsoDate(agd?.data_agendamento || l.metadata?.calendarEvent?.date || "") ===
+                            agendaDateFilter
+                          );
+                        }).length
+                      }
+                      )
+                    </button>
+                    {horariosAgendaFiltro.map((slot) => {
+                      const isSelected = agendaHourFilter === slot.hora_inicio;
+                      return (
+                        <button
+                          key={slot.hora_inicio}
+                          type="button"
+                          onClick={() => setAgendaHourFilter(isSelected ? "todos" : slot.hora_inicio)}
+                          className={cn(
+                            "h-7 px-2 rounded-md text-[11px] font-mono font-semibold border transition-colors inline-flex items-center gap-1 cursor-pointer tabular-nums whitespace-nowrap",
+                            isSelected
+                              ? "bg-orange-600 text-white border-orange-600 shadow-2xs"
+                              : slot.count > 0
+                              ? "bg-card text-foreground border-border hover:border-orange-400"
+                              : "bg-muted/30 text-muted-foreground/60 border-border/60 hover:border-border"
+                          )}
+                        >
+                          <span>{slot.hora_inicio}</span>
+                          <span
+                            className={cn(
+                              "px-1 rounded text-[10px] font-bold",
+                              isSelected ? "bg-white/20 text-white" : "bg-muted text-foreground"
+                            )}
+                          >
+                            {slot.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </>
+            )}
+
+            {activeEventFilter !== "all" ? (
+              <span className="h-7 px-2 rounded-md bg-amber-500/10 border border-amber-500/25 text-[11px] font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap">
+                <span>{filteredLeads.length} no funil · {eventLeadsAcrossAllPipelines.length} total</span>
+                {activePipelineId !== "all" &&
+                  eventLeadsAcrossAllPipelines.length > filteredLeads.length && (
+                    <button
+                      type="button"
+                      onClick={() => setActivePipelineId("all")}
+                      className="underline font-bold hover:text-amber-950 dark:hover:text-amber-100 cursor-pointer"
+                    >
+                      Ver todos
+                    </button>
+                  )}
+              </span>
+            ) : selectedLeadIds.length > 0 ? (
+              <span className="text-[11px] font-bold text-foreground tabular-nums">
+                {selectedLeadIds.length} selecionado(s)
+              </span>
+            ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const targetPool =
-                  filteredLeads.length > 0 ? filteredLeads : eventLeadsAcrossAllPipelines;
-                if (selectedLeadIds.length === targetPool.length && targetPool.length > 0) {
-                  setSelectedLeadIds([]);
-                } else {
-                  setSelectedLeadIds(targetPool.map((l) => l.id));
-                }
-              }}
-              className="px-3 py-1.5 rounded-lg bg-background border border-border text-[11px] font-bold hover:bg-muted transition-colors cursor-pointer"
-            >
-              {selectedLeadIds.length > 0 ? `Selecionados (${selectedLeadIds.length})` : "Selecionar Leads do Evento"}
-            </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(activeEventFilter !== "all" || selectedLeadIds.length > 0) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetPool =
+                      filteredLeads.length > 0 ? filteredLeads : eventLeadsAcrossAllPipelines;
+                    if (selectedLeadIds.length === targetPool.length && targetPool.length > 0) {
+                      setSelectedLeadIds([]);
+                    } else {
+                      setSelectedLeadIds(targetPool.map((l) => l.id));
+                    }
+                  }}
+                  className="h-7 px-2.5 rounded-md bg-card border border-border text-[11px] font-semibold hover:bg-muted transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {selectedLeadIds.length > 0 ? `Selecionados (${selectedLeadIds.length})` : "Selecionar Leads"}
+                </button>
 
-            <button
-              type="button"
-              disabled={isSendingToSdr}
-              onClick={handleSendEventLeadsToSdr}
-              className="px-3.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-[11px] font-black uppercase tracking-wider hover:bg-primary/90 disabled:opacity-60 transition-colors cursor-pointer flex items-center gap-1.5"
-            >
-              <UsersIcon className="h-3.5 w-3.5" />
-              {isSendingToSdr
-                ? "Enviando..."
-                : selectedLeadIds.length > 0
-                ? `Enviar (${selectedLeadIds.length}) para SDR`
-                : "Enviar Leads do Evento para SDR"}
-            </button>
+                <button
+                  type="button"
+                  disabled={isSendingToSdr}
+                  onClick={handleSendEventLeadsToSdr}
+                  className="h-7 px-2.5 rounded-md bg-primary text-primary-foreground text-[11px] font-bold hover:opacity-95 disabled:opacity-60 transition-opacity cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <UsersIcon className="h-3.5 w-3.5" />
+                  <span>
+                    {isSendingToSdr
+                      ? "Enviando..."
+                      : selectedLeadIds.length > 0
+                      ? `Enviar (${selectedLeadIds.length}) p/ SDR`
+                      : "Enviar p/ SDR"}
+                  </span>
+                </button>
+              </>
+            )}
 
-            {activeEventFilter !== "all" && (
+            {(activeEventFilter !== "all" ||
+              agendaDateFilter !== "todas" ||
+              agendaHourFilter !== "todos" ||
+              agendaStatusFilter !== "todos") && (
               <button
                 type="button"
-                onClick={() => {
-                  setActiveEventFilter("all");
-                  setSelectedLeadIds([]);
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+                onClick={handleClearAgendaFilters}
+                className="h-7 px-2 rounded-md text-[11px] font-semibold text-muted-foreground hover:text-foreground border border-border bg-card hover:bg-muted inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
-                Limpar Filtro
+                <RotateCcw className="h-3 w-3" />
+                <span>Limpar</span>
               </button>
             )}
           </div>
@@ -635,6 +938,8 @@ function CRMPage() {
                     const classification = CLASSIFICATION_CONFIG[lead.classification || "Lead"] || { label: "Lead", cls: "bg-muted text-muted-foreground" };
                     const cleanPhone = lead.whatsapp?.replace(/\D/g, "") || "";
                     const eventLabel = getLeadEventLabel(lead);
+                    const agd = findBookingForLead(lead);
+                    const effBookingStatus = getEffectiveBookingStatus(agd);
                     const isChecked = selectedLeadIds.includes(lead.id);
 
                     return (
@@ -663,6 +968,25 @@ function CRMPage() {
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[9px] font-black uppercase">
                                     <Calendar className="h-2.5 w-2.5" />
                                     {eventLabel}
+                                  </span>
+                                )}
+                                {agd && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted border border-border text-[10px] font-mono font-semibold text-foreground tabular-nums">
+                                    <Clock className="h-2.5 w-2.5 text-orange-500" />
+                                    {formatDateBR(normalizeIsoDate(agd.data_agendamento))} · {normalizeTimeHHMM(agd.hora_inicio) || agd.hora_inicio}
+                                    {effBookingStatus && (
+                                      <span className={cn(
+                                        "ml-1 px-1 py-px rounded text-[9px] font-sans font-bold",
+                                        effBookingStatus === "REALIZADO" ? "bg-emerald-600 text-white" :
+                                        effBookingStatus === "CANCELADO" ? "bg-red-600 text-white" :
+                                        effBookingStatus === "NO_SHOW" ? "bg-amber-400 text-amber-950" :
+                                        "bg-background text-foreground border border-border"
+                                      )}>
+                                        {effBookingStatus === "REALIZADO" ? "Realizado" :
+                                         effBookingStatus === "CANCELADO" ? "Cancelou" :
+                                         effBookingStatus === "NO_SHOW" ? "Não compareceu" : "Confirmado"}
+                                      </span>
+                                    )}
                                   </span>
                                 )}
                               </div>

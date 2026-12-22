@@ -29,6 +29,9 @@ import {
   BellRing,
   PauseCircle,
   X,
+  ChevronDown,
+  ChevronUp,
+  Trash2,
 } from "lucide-react";
 import { cloudStore, type CloudDatabase } from "@/services/cloudStorageService";
 import type {
@@ -48,18 +51,33 @@ import {
   buildGoogleCalendarTemplateLink,
   buildPublicAgendaPath,
   buildWhatsAppLink,
+  computeEventPricingSummary,
   findBookingByProtocol,
   findDuplicateBookingForEvent,
+  formatCurrencyBRL,
   formatDateBR,
+  getCancellationEligibility,
   getEventAvailabilitySummary,
   getEventSlotsForDate,
   getEventUpcomingDates,
+  isBookingDayExpired,
   isValidBRPhone,
   isValidEmail,
+  processExpiredNoShowTransitions,
   sanitizeEmailInput,
 } from "@/lib/agenda-engine";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+
+const recentEventVisitTimestamps = new Map<string, number>();
+
+function isCampoMarcadoObrigatorio(label?: string): boolean {
+  return /\*\s*$/.test(String(label || ""));
+}
+
+function limparAsteriscoLabel(label?: string): string {
+  return String(label || "").replace(/\s*\*+\s*$/, "").trim();
+}
 
 interface PublicBookingViewProps {
   slug?: string;
@@ -81,6 +99,7 @@ interface StoredDeviceBooking {
   hora_fim: string;
   contato: string;
   criado_em: string;
+  respostas?: Array<{ id_campo: string; label: string; valor: string }>;
 }
 
 interface StoredLeadProfile {
@@ -111,6 +130,16 @@ function saveDeviceBooking(entry: StoredDeviceBooking) {
   try {
     const existing = readDeviceBookings().filter((b) => b.protocolo !== entry.protocolo);
     const updated = [entry, ...existing].slice(0, 12);
+    window.localStorage.setItem(DEVICE_BOOKINGS_KEY, JSON.stringify(updated));
+  } catch {}
+}
+
+function removeDeviceBooking(protocolo: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const updated = readDeviceBookings().filter(
+      (b) => b.protocolo.toUpperCase() !== protocolo.toUpperCase()
+    );
     window.localStorage.setItem(DEVICE_BOOKINGS_KEY, JSON.stringify(updated));
   } catch {}
 }
@@ -254,6 +283,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [deviceBookings, setDeviceBookings] = useState<StoredDeviceBooking[]>(() => readDeviceBookings());
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
   const [logoError, setLogoError] = useState(false);
+  const [dismissedNoShowBanners, setDismissedNoShowBanners] = useState<Record<string, boolean>>({});
+  const [expandedSavedProtocols, setExpandedSavedProtocols] = useState<Record<string, boolean>>({});
+  const [deleteCardConfirmProtocol, setDeleteCardConfirmProtocol] = useState<string | null>(null);
 
   // Wizard states
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -467,23 +499,59 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     return products.find((p: any) => p.id === targetEvent.product_id) || null;
   }, [products, targetEvent]);
 
-  // Increment visits counter on direct booking visit
+  const targetPricing = useMemo(() => {
+    if (!targetEvent || targetEvent.exibir_produto_publico === false) return null;
+    const summary = computeEventPricingSummary(targetEvent, linkedProduct);
+    if (!summary.nomeProduto && summary.valorFinal <= 0) return null;
+    return summary;
+  }, [targetEvent, linkedProduct]);
+
+  // Increment visits counter on direct booking visit (persisted to server + debounced)
   useEffect(() => {
-    if (initialThankYou || !targetEvent || visitedEventRef.current === targetEvent.id_evento) return;
-    visitedEventRef.current = targetEvent.id_evento;
+    if (bootstrapping || initialThankYou || !targetEvent || visitedEventRef.current === targetEvent.id_evento) {
+      return;
+    }
+    const evId = targetEvent.id_evento;
+    visitedEventRef.current = evId;
+    const now = Date.now();
+    const lastTs = recentEventVisitTimestamps.get(evId) || 0;
+    if (now - lastTs < 60000) return;
+    recentEventVisitTimestamps.set(evId, now);
+
     try {
       cloudStore.mutate(
         (draft) => {
           draft.agendaEvents = (draft.agendaEvents || []).map((e) =>
-            e.id_evento === targetEvent.id_evento
-              ? { ...e, visitas: Number(e.visitas || 0) + 1 }
-              : e
+            e.id_evento === evId ? { ...e, visitas: Number(e.visitas || 0) + 1 } : e
           );
         },
         { skipPush: true }
       );
     } catch {}
-  }, [targetEvent, initialThankYou]);
+
+    const visitSlug = encodeURIComponent(targetEvent.slug || evId);
+    fetch(`/api/public/agenda/${visitSlug}/visit`, { method: "POST" }).catch(() => null);
+  }, [bootstrapping, targetEvent, initialThankYou]);
+
+  // Run NO_SHOW expiry transitions quietly once data finishes loading
+  const syncedExpiredRef = useRef(false);
+  useEffect(() => {
+    if (bootstrapping || syncedExpiredRef.current) return;
+    if (!db.agendaBookings?.length) return;
+    syncedExpiredRef.current = true;
+    try {
+      let changed = false;
+      cloudStore.mutate(
+        (draft) => {
+          changed = processExpiredNoShowTransitions(draft) > 0;
+        },
+        { skipPush: true }
+      );
+      if (changed) {
+        setDb({ ...cloudStore.getState() });
+      }
+    } catch {}
+  }, [bootstrapping, db.agendaBookings?.length]);
 
   // If event uses fixed local options, ensure cached selection is valid or force explicit choice
   useEffect(() => {
@@ -526,13 +594,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         const upcoming = getEventUpcomingDates(db, ev).filter((d) => d.vagasDia > 0);
         const prod =
           ev.product_id && ev.exibir_produto_publico !== false
-            ? products.find((p: any) => p.id === ev.product_id)
+            ? products.find((p: any) => p.id === ev.product_id) || null
             : null;
+        const pricing =
+          ev.exibir_produto_publico !== false ? computeEventPricingSummary(ev, prod) : null;
         return {
           ev,
           summary,
           openDaysCount: upcoming.length,
           prod,
+          pricing,
         };
       });
   }, [events, db, products]);
@@ -564,16 +635,40 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
           b.protocolo.toUpperCase() === item.protocolo.toUpperCase() ||
           b.id_agendamento === item.id_agendamento
       );
+      const evento =
+        events.find(
+          (ev) =>
+            ev.id_evento === live?.id_evento ||
+            (item.slug_evento && ev.slug.toLowerCase() === item.slug_evento.toLowerCase())
+        ) || null;
+      const dataExibida = live?.data_agendamento || item.data;
+      const horaInicioExibida = live?.hora_inicio || item.hora_inicio;
+      const horaFimExibida = live?.hora_fim || item.hora_fim;
+      const rawStatus = live?.status || "CONFIRMADO";
+      const isExpired =
+        (rawStatus === "CONFIRMADO" || rawStatus === "NO_SHOW") &&
+        isBookingDayExpired(db, dataExibida, evento?.id_evento || live?.id_evento, horaFimExibida || horaInicioExibida);
+      const effectiveStatus = rawStatus === "CONFIRMADO" && isExpired ? "NO_SHOW" : rawStatus;
+      const cancelEligibility = getCancellationEligibility(
+        db,
+        evento,
+        dataExibida,
+        horaInicioExibida,
+        effectiveStatus
+      );
       return {
         ...item,
-        data: live?.data_agendamento || item.data,
-        hora_inicio: live?.hora_inicio || item.hora_inicio,
-        hora_fim: live?.hora_fim || item.hora_fim,
-        status: live?.status || "CONFIRMADO",
+        data: dataExibida,
+        hora_inicio: horaInicioExibida,
+        hora_fim: horaFimExibida,
+        status: effectiveStatus,
+        isExpiredNoShow: effectiveStatus === "NO_SHOW" && isExpired,
+        cancelEligibility,
+        evento,
         liveBooking: live || null,
       };
     });
-  }, [deviceBookings, db.agendaBookings]);
+  }, [deviceBookings, db, events]);
 
   const goToPortal = () => {
     setBookingResult(null);
@@ -658,7 +753,8 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     }
 
     const localFinal = localEscolha.trim();
-    const localFieldLabel = targetEvent.label_local?.trim() || "Bairro / Escola / Local";
+    const localFieldLabel =
+      limparAsteriscoLabel(targetEvent.label_local) || "Bairro / Escola / Local";
 
     if (!localFinal) {
       toast.error(`Informe: ${localFieldLabel}.`);
@@ -666,17 +762,19 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     }
 
     for (const f of eventFields) {
+      const cleanLabel = limparAsteriscoLabel(f.label) || f.label;
+      const isObrigatorio = Boolean(f.obrigatorio) || isCampoMarcadoObrigatorio(f.label);
       const val = (customAnswers[f.id_campo] || "").trim();
-      if (f.obrigatorio && !val) {
-        toast.error(`Preencha o campo obrigatório: ${f.label}`);
+      if (isObrigatorio && !val) {
+        toast.error(`Preencha o campo obrigatório: ${cleanLabel}`);
         return;
       }
       if (val && f.tipo === "TELEFONE" && !isValidBRPhone(val)) {
-        toast.error(`Informe um telefone válido para "${f.label}".`);
+        toast.error(`Informe um telefone válido para "${cleanLabel}".`);
         return;
       }
       if (val && f.tipo === "EMAIL" && !isValidEmail(val)) {
-        toast.error(`Informe um e-mail válido para "${f.label}".`);
+        toast.error(`Informe um e-mail válido para "${cleanLabel}".`);
         return;
       }
     }
@@ -716,6 +814,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
       if (result) {
         const resObj = result as BookingSuccessResult;
+        const respostasSalvas = eventFields
+          .map((f) => ({
+            id_campo: f.id_campo,
+            label: limparAsteriscoLabel(f.label) || f.label,
+            valor: (customAnswers[f.id_campo] || "").trim(),
+          }))
+          .filter((r) => r.valor !== "");
         saveDeviceBooking({
           protocolo: resObj.protocolo,
           id_agendamento: resObj.id_agendamento,
@@ -731,6 +836,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
           hora_fim: resObj.hora_fim,
           contato: whatsapp.trim() || email.trim(),
           criado_em: new Date().toISOString(),
+          respostas: respostasSalvas,
         });
         saveLeadProfile({
           nome: nome.trim(),
@@ -855,28 +961,55 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
   const handleCancelFoundBooking = async () => {
     if (!foundLookup) return;
+    const agd = foundLookup.agendamento;
+    const isExpired = isBookingDayExpired(
+      db,
+      agd.data_agendamento,
+      agd.id_evento,
+      agd.hora_fim || agd.hora_inicio
+    );
+    const liveStatus = agd.status === "CONFIRMADO" && isExpired ? "NO_SHOW" : agd.status;
+    const elig = getCancellationEligibility(
+      db,
+      foundLookup.evento,
+      agd.data_agendamento,
+      agd.hora_inicio,
+      liveStatus
+    );
+    if (!elig.allowed) {
+      toast.error(elig.reason || "Não é mais possível cancelar este agendamento online.");
+      return;
+    }
+
     setSubmitting(true);
     try {
       await cloudStore.mutateAndSync((draft) => {
         applyBookingStatusUpdateToDraft(
           draft,
-          foundLookup.agendamento.id_agendamento,
+          agd.id_agendamento,
           "CANCELADO",
           "Cancelado pelo participante na página pública"
         );
       });
       const updated = findBookingByProtocol(
         cloudStore.getState(),
-        foundLookup.agendamento.protocolo,
-        lookupContact || foundLookup.agendamento.lead_whatsapp || foundLookup.agendamento.lead_email || ""
+        agd.protocolo,
+        lookupContact || agd.lead_whatsapp || agd.lead_email || ""
       );
       setFoundLookup({ agendamento: updated.agendamento, evento: updated.evento });
-      toast.success("Agendamento cancelado.");
+      toast.success("Agendamento cancelado e vaga liberada.");
     } catch (err: any) {
       toast.error(err?.message || "Erro ao cancelar.");
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleRemoveDeviceCard = (protocolo: string) => {
+    removeDeviceBooking(protocolo);
+    setDeviceBookings(readDeviceBookings());
+    setDeleteCardConfirmProtocol(null);
+    toast.success("Registro removido deste dispositivo.");
   };
 
   const handleConfirmPublicReschedule = async () => {
@@ -910,6 +1043,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
   const renderCustomField = (field: AgendaFormField) => {
     const val = customAnswers[field.id_campo] || "";
+    const isObrigatorio = Boolean(field.obrigatorio) || isCampoMarcadoObrigatorio(field.label);
     const setVal = (next: string) =>
       setCustomAnswers((prev) => ({ ...prev, [field.id_campo]: next }));
 
@@ -920,7 +1054,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       return (
         <textarea
           rows={2}
-          required={field.obrigatorio}
+          required={isObrigatorio}
           value={val}
           onChange={(e) => setVal(e.target.value)}
           placeholder={field.placeholder || "Digite sua resposta..."}
@@ -932,7 +1066,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     if (field.tipo === "SELECAO_UNICA") {
       return (
         <select
-          required={field.obrigatorio}
+          required={isObrigatorio}
           value={val}
           onChange={(e) => setVal(e.target.value)}
           className={inputClass}
@@ -1041,7 +1175,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             ? "[^@\\s]+@[^@\\s]+\\.[^@\\s]+"
             : undefined
         }
-        required={field.obrigatorio}
+        required={isObrigatorio}
         value={val}
         onChange={(e) =>
           setVal(
@@ -1233,7 +1367,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     const pWhatsapp = thankYouParticipant?.whatsapp || whatsapp || "";
     const pLocal =
       thankYouParticipant?.local ||
-      (localEscolha === "__OUTRO__" ? localOutro.trim() : localEscolha.trim()) ||
+      localEscolha.trim() ||
       targetEvent?.local_evento ||
       "";
     const primeiroNome = pNome.trim().split(/\s+/)[0] || "Cliente";
@@ -1440,7 +1574,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   required
                   value={lookupProtocol}
                   onChange={(e) => setLookupProtocol(e.target.value.toUpperCase())}
-                  placeholder="Ex: PROT-202611-ABCD"
+                  placeholder="Ex: MEN-0001/2026 ou PROT-202611-ABCD"
                   className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 px-3 py-2.5 text-xs font-mono uppercase text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
                 />
               </div>
@@ -1471,61 +1605,98 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               </button>
             </form>
 
-            {foundLookup && (
-              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-bold text-orange-600 dark:text-orange-400">
-                    {foundLookup.agendamento.protocolo}
-                  </span>
-                  <span
-                    className={cn(
-                      "text-[11px] font-bold uppercase",
-                      foundLookup.agendamento.status === "CANCELADO"
-                        ? "text-rose-600 dark:text-rose-400"
-                        : "text-emerald-600 dark:text-emerald-400"
+            {foundLookup &&
+              (() => {
+                const agd = foundLookup.agendamento;
+                const ev = foundLookup.evento;
+                const isExpired = isBookingDayExpired(
+                  db,
+                  agd.data_agendamento,
+                  agd.id_evento,
+                  agd.hora_fim || agd.hora_inicio
+                );
+                const liveStatus = agd.status === "CONFIRMADO" && isExpired ? "NO_SHOW" : agd.status;
+                const canReschedule =
+                  Boolean(ev) &&
+                  (liveStatus === "CONFIRMADO" ||
+                    liveStatus === "REMARCADO" ||
+                    (liveStatus === "NO_SHOW" && isExpired));
+                const cancelElig = getCancellationEligibility(
+                  db,
+                  ev,
+                  agd.data_agendamento,
+                  agd.hora_inicio,
+                  liveStatus
+                );
+                return (
+                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-orange-600 dark:text-orange-400">
+                        {agd.protocolo}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-[11px] font-bold uppercase",
+                          liveStatus === "CANCELADO"
+                            ? "text-rose-600 dark:text-rose-400"
+                            : liveStatus === "NO_SHOW"
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-emerald-600 dark:text-emerald-400"
+                        )}
+                      >
+                        {getBookingStatusLabel(liveStatus)}
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-neutral-900 dark:text-white">
+                      {agd.evento_nome || ev?.nome}
+                    </div>
+                    <div className="text-xs font-mono tabular-nums text-neutral-600 dark:text-neutral-400">
+                      {formatDateBR(agd.data_agendamento)} · {agd.hora_inicio} — {agd.hora_fim}
+                    </div>
+
+                    {liveStatus === "NO_SHOW" && isExpired && (
+                      <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                        O horário deste agendamento já passou. Você pode remarcar gratuitamente para uma nova data com vagas disponíveis abaixo.
+                      </div>
                     )}
-                  >
-                    {getBookingStatusLabel(foundLookup.agendamento.status)}
-                  </span>
-                </div>
-                <div className="text-sm font-bold text-neutral-900 dark:text-white">
-                  {foundLookup.agendamento.evento_nome || foundLookup.evento?.nome}
-                </div>
-                <div className="text-xs font-mono tabular-nums text-neutral-600 dark:text-neutral-400">
-                  {formatDateBR(foundLookup.agendamento.data_agendamento)} ·{" "}
-                  {foundLookup.agendamento.hora_inicio} — {foundLookup.agendamento.hora_fim}
-                </div>
 
-                {foundLookup.agendamento.status !== "CANCELADO" &&
-                  foundLookup.agendamento.status !== "REALIZADO" && (
-                    <div className="flex flex-wrap gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-                      {foundLookup.evento && (
-                        <button
-                          type="button"
-                          onClick={() => setRescheduleOpen((v) => !v)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-200 cursor-pointer hover:border-orange-500"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5 text-orange-600" /> Remarcar
-                        </button>
-                      )}
-                      {foundLookup.evento?.permite_cancelamento !== false && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={handleCancelFoundBooking}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 cursor-pointer"
-                        >
-                          <XCircle className="w-3.5 h-3.5" /> Cancelar Horário
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    {liveStatus !== "CANCELADO" && liveStatus !== "REALIZADO" && (
+                      <div className="space-y-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                        <div className="flex flex-wrap gap-2">
+                          {canReschedule && (
+                            <button
+                              type="button"
+                              onClick={() => setRescheduleOpen((v) => !v)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-200 cursor-pointer hover:border-orange-500"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5 text-orange-600" />
+                              <span>{liveStatus === "NO_SHOW" ? "Remarcar Nova Data" : "Remarcar"}</span>
+                            </button>
+                          )}
+                          {ev?.permite_cancelamento !== false && cancelElig.allowed && (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={handleCancelFoundBooking}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" /> Cancelar Horário
+                            </button>
+                          )}
+                        </div>
+                        {ev?.permite_cancelamento !== false && !cancelElig.allowed && cancelElig.reason && (
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                            {cancelElig.reason}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
-                {rescheduleOpen && foundLookup.evento && (
-                  <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
-                    <div className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
-                      Escolha nova data e horário:
-                    </div>
+                    {rescheduleOpen && ev && (
+                      <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
+                        <div className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
+                          Escolha nova data e horário:
+                        </div>
                     <select
                       value={rescheduleDate}
                       onChange={(e) => {
@@ -1572,8 +1743,83 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   </div>
                 )}
               </div>
-            )}
+                );
+              })()}
           </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderExpiredNoShowBanner = (onlyEvento?: AgendaEvent | null) => {
+    const expiredItem = hydratedDeviceBookings.find((item) => {
+      if (dismissedNoShowBanners[item.protocolo]) return false;
+      if (!item.isExpiredNoShow) return false;
+      if (onlyEvento) {
+        const sameEv =
+          item.evento?.id_evento === onlyEvento.id_evento ||
+          (item.slug_evento &&
+            item.slug_evento.toLowerCase() === onlyEvento.slug.toLowerCase());
+        if (!sameEv) return false;
+      }
+      if (item.evento && item.evento.status === "RASCUNHO") return false;
+      const alreadyReplaced = hydratedDeviceBookings.some((other) => {
+        if (other.protocolo.toUpperCase() === item.protocolo.toUpperCase()) return false;
+        const sameEv =
+          (item.evento && other.evento?.id_evento === item.evento.id_evento) ||
+          (item.slug_evento && other.slug_evento === item.slug_evento);
+        if (!sameEv) return false;
+        return other.status === "REALIZADO" || (other.status === "CONFIRMADO" && !other.isExpiredNoShow);
+      });
+      return !alreadyReplaced;
+    });
+
+    if (!expiredItem) return null;
+    const evNome = expiredItem.evento?.nome || expiredItem.evento_nome || "seu evento";
+    return (
+      <div
+        role="status"
+        className="w-full rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-gradient-to-r from-amber-50 via-orange-50/90 to-amber-50 dark:from-amber-950/60 dark:via-orange-950/45 dark:to-amber-950/60 px-4 py-3 sm:px-5 sm:py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-amber-400/25 dark:bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+            <CalendarClock className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-100 leading-snug">
+              Não conseguiu comparecer? Sua remarcação já está liberada!
+            </p>
+            <p className="text-[11px] sm:text-xs text-amber-900/85 dark:text-amber-200/85 leading-relaxed">
+              Seu agendamento de <strong>{evNome}</strong> em{" "}
+              <span className="font-mono font-semibold">{formatDateBR(expiredItem.data)}</span> às{" "}
+              <span className="font-mono font-semibold">{expiredItem.hora_inicio}</span> já passou e foi encerrado como{" "}
+              <strong>Não compareceu</strong>. Você pode remarcar gratuitamente para uma nova data.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+          <button
+            type="button"
+            onClick={() => openProtocolDirect(expiredItem)}
+            className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <CalendarClock className="w-3.5 h-3.5" />
+            <span>Remarcar Agora</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setDismissedNoShowBanners((prev) => ({
+                ...prev,
+                [expiredItem.protocolo]: true,
+              }))
+            }
+            title="Fechar aviso"
+            aria-label="Fechar aviso de remarcação"
+            className="p-1.5 rounded-lg text-amber-800/70 dark:text-amber-300/70 hover:text-amber-950 dark:hover:text-white hover:bg-amber-200/60 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       </div>
     );
@@ -1592,7 +1838,8 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       >
         {renderTopBar()}
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+          {renderExpiredNoShowBanner()}
           {/* Editorial Hero Card */}
           <section className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
@@ -1676,46 +1923,158 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {hydratedDeviceBookings.map((item) => (
-                  <div
-                    key={item.protocolo}
-                    className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono font-bold text-orange-600 dark:text-orange-400">
-                          {item.protocolo}
-                        </span>
-                        <span aria-hidden="true" className="text-neutral-400">
-                          ·
-                        </span>
-                        <span
+                {hydratedDeviceBookings.map((item) => {
+                  const isDetailsOpen = Boolean(expandedSavedProtocols[item.protocolo]);
+                  const isConfirmingDelete = deleteCardConfirmProtocol === item.protocolo;
+                  const respostasList =
+                    Array.isArray(item.respostas) && item.respostas.length > 0 ? item.respostas : [];
+                  return (
+                    <div
+                      key={item.protocolo}
+                      className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-sm flex flex-col justify-between gap-3.5"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono font-bold text-orange-600 dark:text-orange-400 truncate">
+                              {item.protocolo}
+                            </span>
+                            <span aria-hidden="true" className="text-neutral-400">
+                              ·
+                            </span>
+                            <span
+                              className={cn(
+                                "font-semibold",
+                                item.status === "CANCELADO"
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : item.status === "NO_SHOW"
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-emerald-600 dark:text-emerald-400"
+                              )}
+                            >
+                              {getBookingStatusLabel(item.status)}
+                            </span>
+                          </div>
+                        </div>
+                        <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white truncate">
+                          {item.evento_nome}
+                        </h3>
+                        <p
                           className={cn(
-                            "font-semibold",
-                            item.status === "CANCELADO"
-                              ? "text-rose-600 dark:text-rose-400"
-                              : "text-emerald-600 dark:text-emerald-400"
+                            "text-xs font-mono tabular-nums",
+                            item.isExpiredNoShow
+                              ? "text-neutral-500 dark:text-neutral-400 line-through"
+                              : "text-neutral-600 dark:text-neutral-400"
                           )}
                         >
-                          {getBookingStatusLabel(item.status)}
-                        </span>
+                          {formatDateBR(item.data)} às {item.hora_inicio}
+                        </p>
+                        {item.isExpiredNoShow && (
+                          <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            Horário expirado — remarcação liberada
+                          </p>
+                        )}
                       </div>
-                      <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white truncate">
-                        {item.evento_nome}
-                      </h3>
-                      <p className="text-xs text-neutral-600 dark:text-neutral-400 font-mono tabular-nums">
-                        {formatDateBR(item.data)} às {item.hora_inicio}
-                      </p>
+
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSavedProtocols((prev) => ({
+                              ...prev,
+                              [item.protocolo]: !prev[item.protocolo],
+                            }))
+                          }
+                          className="w-full px-3 py-1.5 rounded-xl bg-neutral-50 dark:bg-neutral-950/60 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                        >
+                          <span>{isDetailsOpen ? "Ocultar dados" : "Ver dados do protocolo"}</span>
+                          {isDetailsOpen ? (
+                            <ChevronUp className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                          )}
+                        </button>
+
+                        {isDetailsOpen && (
+                          <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1.5 text-[11px]">
+                            {(item.nome || item.liveBooking?.lead_nome) && (
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-neutral-500 dark:text-neutral-400">Nome:</span>
+                                <span className="font-semibold text-neutral-900 dark:text-white text-right">
+                                  {item.nome || item.liveBooking?.lead_nome}
+                                </span>
+                              </div>
+                            )}
+                            {(item.whatsapp || item.liveBooking?.lead_whatsapp) && (
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-neutral-500 dark:text-neutral-400">WhatsApp:</span>
+                                <span className="font-mono text-neutral-900 dark:text-white">
+                                  {item.whatsapp || item.liveBooking?.lead_whatsapp}
+                                </span>
+                              </div>
+                            )}
+                            {(item.local || item.liveBooking?.local) && (
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-neutral-500 dark:text-neutral-400">Local:</span>
+                                <span className="font-medium text-neutral-900 dark:text-white text-right">
+                                  {item.local || item.liveBooking?.local}
+                                </span>
+                              </div>
+                            )}
+                            {respostasList.map((r, rIdx) => (
+                              <div
+                                key={`${item.protocolo}-${r.id_campo}-${rIdx}`}
+                                className="flex items-start justify-between gap-2 pt-1 border-t border-neutral-200/60 dark:border-neutral-800/70"
+                              >
+                                <span className="text-neutral-500 dark:text-neutral-400">{r.label}:</span>
+                                <span className="font-medium text-neutral-900 dark:text-white text-right">
+                                  {r.valor}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-neutral-100 dark:border-neutral-800">
+                        <button
+                          type="button"
+                          onClick={() => openProtocolDirect(item)}
+                          className="flex-1 px-3.5 py-2 bg-neutral-100 hover:bg-orange-600 text-neutral-800 hover:text-white dark:bg-neutral-800 dark:hover:bg-orange-600 dark:text-neutral-200 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer text-center"
+                        >
+                          {item.isExpiredNoShow ? "Remarcar Nova Data" : "Acompanhar / Alterar"}
+                        </button>
+                        {isConfirmingDelete ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveDeviceCard(item.protocolo)}
+                              className="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteCardConfirmProtocol(null)}
+                              className="px-2 py-2 rounded-xl bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteCardConfirmProtocol(item.protocolo)}
+                            title="Remover cartão deste navegador"
+                            className="p-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-500 hover:text-rose-600 hover:border-rose-400 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openProtocolDirect(item)}
-                      className="px-3.5 py-2 bg-neutral-100 hover:bg-orange-600 text-neutral-800 hover:text-white dark:bg-neutral-800 dark:hover:bg-orange-600 dark:text-neutral-200 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Acompanhar / Alterar
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1772,7 +2131,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {filteredPortalEvents.map(({ ev, summary, openDaysCount, prod }) => {
+                {filteredPortalEvents.map(({ ev, summary, openDaysCount, pricing }) => {
                   const statusTitle = summary.disponivel
                     ? "Inscrições Abertas"
                     : summary.motivo === "ENCERRADO"
@@ -1828,15 +2187,31 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             "Atendimento programado com agendamento online de data e horário."}
                         </p>
 
-                        {prod && (
-                          <div className="pt-2.5 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2 text-xs">
-                            <span className="text-neutral-600 dark:text-neutral-300 font-medium truncate">
-                              {prod.name}
-                            </span>
-                            {Number(prod.salePrice || 0) > 0 && (
-                              <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                                {formatBRLPrice(prod.salePrice)}
+                        {pricing && (pricing.valorFinal > 0 || pricing.nomeProduto) && (
+                          <div className="pt-2.5 border-t border-neutral-100 dark:border-neutral-800 space-y-1 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-neutral-700 dark:text-neutral-200 font-medium truncate">
+                                {pricing.nomeProduto || ev.nome}
                               </span>
+                              {pricing.valorFinal > 0 && (
+                                <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                  {pricing.parcelas > 1 && pricing.valorMensal > 0
+                                    ? `${pricing.parcelas}x ${formatCurrencyBRL(pricing.valorMensal)}`
+                                    : formatCurrencyBRL(pricing.valorFinal)}
+                                </span>
+                              )}
+                            </div>
+                            {(pricing.matriculaIsenta || pricing.valorMatricula > 0 || pricing.outrosCustos > 0) && (
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                                <span>
+                                  {pricing.matriculaIsenta
+                                    ? "Matrícula isenta"
+                                    : `Matrícula ${formatCurrencyBRL(pricing.valorMatricula)}`}
+                                </span>
+                                {pricing.outrosCustos > 0 && (
+                                  <span>+ Outros {formatCurrencyBRL(pricing.outrosCustos)}</span>
+                                )}
+                              </div>
                             )}
                           </div>
                         )}
@@ -2117,7 +2492,8 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     >
       {renderTopBar()}
 
-      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col">
+      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col gap-3">
+        {targetEvent && renderExpiredNoShowBanner(targetEvent)}
         {!targetEvent ? (
           <div className="flex-1 flex items-center justify-center py-8">
             <div className="max-w-lg w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-8 sm:p-10 text-center space-y-4 shadow-sm">
@@ -2167,15 +2543,34 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   </p>
                 )}
 
-                {linkedProduct && (
-                  <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-200 font-medium min-w-0">
-                      <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span className="truncate">{linkedProduct.name}</span>
+                {targetPricing && (
+                  <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-200 font-medium min-w-0">
+                        <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="truncate">{targetPricing.nomeProduto || targetEvent.nome}</span>
+                      </div>
+                      {targetPricing.valorFinal > 0 && (
+                        <div className="text-right font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                          {targetPricing.parcelas > 1 && targetPricing.valorMensal > 0
+                            ? `${targetPricing.parcelas}x ${formatCurrencyBRL(targetPricing.valorMensal)}`
+                            : formatCurrencyBRL(targetPricing.valorFinal)}
+                        </div>
+                      )}
                     </div>
-                    {Number(linkedProduct.salePrice || 0) > 0 && (
-                      <div className="text-right font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                        {formatBRLPrice(linkedProduct.salePrice)}
+                    {(targetPricing.parcelas > 1 || targetPricing.matriculaIsenta || targetPricing.valorMatricula > 0 || targetPricing.outrosCustos > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                        {targetPricing.parcelas > 1 && targetPricing.valorTotalAVista > 0 && (
+                          <span>Total {formatCurrencyBRL(targetPricing.valorFinal)}</span>
+                        )}
+                        <span>
+                          {targetPricing.matriculaIsenta
+                            ? "Matrícula isenta"
+                            : `Matrícula ${formatCurrencyBRL(targetPricing.valorMatricula)}`}
+                        </span>
+                        {targetPricing.outrosCustos > 0 && (
+                          <span>+ Outros {formatCurrencyBRL(targetPricing.outrosCustos)}</span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2713,7 +3108,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           <div>
                             {(() => {
                               const labelLocalCampo =
-                                targetEvent.label_local?.trim() || "Bairro / Escola / Local";
+                                limparAsteriscoLabel(targetEvent.label_local) || "Bairro / Escola / Local";
                               const temOpcoesLocal =
                                 Array.isArray(targetEvent.local_opcoes) &&
                                 targetEvent.local_opcoes.length > 0;
@@ -2764,14 +3159,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                   field.tipo === "TEXTO_LONGO" ||
                                   field.tipo === "SELECAO_MULTIPLA" ||
                                   field.tipo === "SIM_NAO";
+                                const isObrigatorio =
+                                  Boolean(field.obrigatorio) || isCampoMarcadoObrigatorio(field.label);
                                 return (
                                   <div
                                     key={field.id_campo}
                                     className={spanFull ? "sm:col-span-2" : ""}
                                   >
                                     <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
-                                      {field.label}{" "}
-                                      {field.obrigatorio && <span className="text-rose-500">*</span>}
+                                      {limparAsteriscoLabel(field.label) || field.label}{" "}
+                                      {isObrigatorio && <span className="text-rose-500">*</span>}
                                     </label>
                                     {renderCustomField(field)}
                                   </div>

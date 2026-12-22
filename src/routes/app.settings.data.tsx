@@ -222,14 +222,24 @@ function DataCenterPage() {
 
           <div className="bg-destructive/5 border border-destructive/20 rounded-3xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-destructive font-black text-[10px] uppercase tracking-widest">
-              <AlertTriangle className="h-4 w-4" /> Zona de Perigo
+              <AlertTriangle className="h-4 w-4" /> Zona de Perigo — Reset Total
             </div>
-            <p className="text-xs text-muted-foreground">O reset cria um Checkpoint de segurança no banco de dados e abre um novo ambiente zerado. <strong className="text-foreground">A sua Base de Leads NUNCA é apagada</strong> (leads só somem se excluídos manualmente).</p>
-            {data.currentUser?.role === "Admin Geral" ? (
-              <button onClick={() => setShowResetConfirm(true)} className="w-full py-3 rounded-xl border border-destructive/30 text-destructive text-[10px] font-black uppercase tracking-widest hover:bg-destructive hover:text-white transition-all cursor-pointer">LIMPAR BANCO DE DADOS</button>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              O <strong>Resetar Sistema</strong> gera automaticamente um <strong>Checkpoint completo</strong> (JSON + cópia da planilha na pasta <code>Backups/</code> do Drive) e zera <strong>100% da planilha do Google Sheets e do sistema</strong> para começar do <strong>0 dados</strong>.
+            </p>
+            {(
+              data.currentUser?.role === "Admin Geral" ||
+              data.currentUser?.role === "Admin" ||
+              data.currentUser?.role === "Head of Sales" ||
+              data.currentUser?.email === "tiagorezeck@hotmail.com" ||
+              data.currentUser?.email === "sistemascomet@gmail.com"
+            ) ? (
+              <button onClick={() => setShowResetConfirm(true)} className="w-full py-3 rounded-xl border border-destructive/40 bg-destructive/10 text-destructive text-[10px] font-black uppercase tracking-widest hover:bg-destructive hover:text-white transition-all cursor-pointer flex items-center justify-center gap-2">
+                <Trash2 className="h-3.5 w-3.5" /> RESETAR SISTEMA (CHECKPOINT + ZERAR)
+              </button>
             ) : (
               <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-500 text-xs font-semibold text-center">
-                Acesso Restrito: Apenas o Administrador Geral possui permissão para resetar o sistema.
+                Acesso Restrito: Apenas administradores possuem permissão para resetar o sistema.
               </div>
             )}
           </div>
@@ -296,17 +306,21 @@ function DataCenterPage() {
       <AlertDialog open={showResetConfirm} onOpenChange={setShowResetConfirm}>
         <AlertDialogContent className="rounded-[2rem]">
           <AlertDialogHeader className="items-center text-center">
-            <AlertDialogTitle className="font-display text-2xl font-black text-destructive">LIMPEZA DO BANCO DE DADOS</AlertDialogTitle>
-            <AlertDialogDescription className="space-y-2 text-left">
-              <p>Antes da limpeza, o sistema irá gerar automaticamente um <strong>Checkpoint (ponto de restauração completo)</strong> e abrir um novo ambiente zerado.</p>
-              <p className="font-medium text-foreground bg-primary/10 border border-primary/20 rounded-xl p-3 text-xs">
-                🔒 <strong>Base de Leads 100% Protegida:</strong> Seus leads e contatos NUNCA serão apagados no reset. Um lead só é excluído se você apagá-lo manualmente na tela de Leads.
+            <AlertDialogTitle className="font-display text-2xl font-black text-destructive">RESETAR SISTEMA (0 DADOS)</AlertDialogTitle>
+            <AlertDialogDescription className="space-y-3 text-left">
+              <p>Antes de zerar o sistema, um <strong>Checkpoint completo</strong> (snapshot JSON + cópia integral da planilha atual) será salvo automaticamente na pasta <code>Backups/</code> do Google Drive.</p>
+              <div className="font-medium text-foreground bg-destructive/10 border border-destructive/20 rounded-xl p-3 text-xs space-y-1">
+                <p><strong>O que será zerado (0 dados):</strong></p>
+                <p>Todas as abas da planilha do Google Sheets (Leads, LPs, Pesquisas, Tarefas, Produtos, Agenda, Investimentos, Playbooks e Históricos) serão limpas, mantendo apenas as configurações de empresa, pipelines e permissões.</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Você poderá voltar para este estado exato a qualquer momento pela aba <strong>Restauração &amp; Checkpoints</strong>.
               </p>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { resetData(); setShowResetConfirm(false); }} className="bg-destructive text-white font-bold">CRIAR CHECKPOINT E LIMPAR BANCO</AlertDialogAction>
+            <AlertDialogAction onClick={() => { resetData(); setShowResetConfirm(false); }} className="bg-destructive text-white font-bold">GERAR CHECKPOINT E ZERAR TUDO</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

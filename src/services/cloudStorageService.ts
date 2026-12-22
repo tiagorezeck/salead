@@ -6,7 +6,6 @@
 
 import {
   DEFAULT_PIPELINES,
-  DEFAULT_PLAYBOOKS,
   DEFAULT_ROLE_MODULES,
   DEFAULT_ROLE_PERMISSIONS,
   DEFAULT_VISIBILITY,
@@ -15,9 +14,7 @@ import {
   type SurveyResponse,
 } from "@/data/mock";
 import { DEFAULT_LEAD_ROUTING_CONFIG, type LeadRoutingConfig } from "@/lib/lead-rules";
-import { SURVEY_PRESETS } from "@/lib/survey-templates";
-import { createStarterAgendaSeed } from "@/lib/agenda-seed";
-import { normalizeWeekdayList } from "@/lib/agenda-engine";
+import { normalizeWeekdayList, processExpiredNoShowTransitions } from "@/lib/agenda-engine";
 import { parseShortLpToken } from "@/lib/lp-short-links";
 import {
   getDriveConfig,
@@ -30,6 +27,7 @@ import {
   fetchPublicSurveyFromDrive,
   saveLocalDatabaseRoot,
   saveDriveConfig,
+  resetSystemInDrive,
 } from "@/services/googleDriveDatabaseService";
 import { getGlobalGasConfig } from "@/config/gasConfig";
 
@@ -177,6 +175,10 @@ export interface CloudDatabase {
   agendaFormResponses: any[];
   agendaWaitlist: any[];
   agendaCustomItems: any[];
+  agendaGoals: any[];
+  skipStarterSeeds?: boolean;
+  systemResetZero?: boolean;
+  resetAt?: string;
   revision: number;
   ultimoBackup?: string;
   versao?: string;
@@ -197,32 +199,6 @@ export interface CloudSyncStatus {
   spreadsheetName?: string;
 }
 
-const DEFAULT_SURVEYS_LIST: Survey[] = SURVEY_PRESETS.map((p) => ({
-  id: p.id,
-  name: p.name,
-  type: p.id.includes("min") || p.id.includes("qualificacao") ? "individual" : "mass",
-  purpose: p.id.includes("min") || p.id.includes("qualificacao") ? "min" : "common",
-  status: "active",
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
-  questions: p.questions ? JSON.parse(JSON.stringify(p.questions)) : [],
-  settings: {
-    headline: p.name,
-    description: p.description,
-    buttonText: "Iniciar Diagnóstico",
-    thankYouMessage: "Obrigado por responder nosso diagnóstico!",
-    accentColor: p.accentColor || "#FF6B00",
-  },
-  reward: {
-    title: "Diagnóstico Completo",
-    type: "whatsapp",
-    value: "",
-  },
-  template: "Modern",
-  completions: 0,
-  visits: 0,
-  created_at: new Date().toISOString(),
-}));
 
 const LEGACY_BUSINESS_STORAGE_KEYS = [
   "salead_database_root",
@@ -300,18 +276,17 @@ export function purgeLegacyBusinessLocalStorage(): void {
 }
 
 function createInitialCloudDatabase(): CloudDatabase {
-  const agendaSeed = createStarterAgendaSeed();
   return {
     leads: [],
     leads_landing_pages: [],
     landingPages: [],
-    surveys: [...DEFAULT_SURVEYS_LIST],
+    surveys: [],
     surveyResponses: [],
     tasks: [],
     products: [],
     pipelines: JSON.parse(JSON.stringify(DEFAULT_PIPELINES)),
     historico_pipeline: [],
-    playbooks: JSON.parse(JSON.stringify(DEFAULT_PLAYBOOKS)),
+    playbooks: [],
     objections: [],
     automations: [],
     handoffRules: [],
@@ -337,16 +312,19 @@ function createInitialCloudDatabase(): CloudDatabase {
     lpAnalytics: {},
     automationLogs: [],
     brandIdentity: null,
-    agendaEvents: agendaSeed.events,
-    agendaSchedules: agendaSeed.schedules,
+    agendaEvents: [],
+    agendaSchedules: [],
     agendaBlocks: [],
     agendaBookings: [],
-    agendaFormFields: agendaSeed.fields,
+    agendaFormFields: [],
     agendaFormResponses: [],
     agendaWaitlist: [],
     agendaCustomItems: [],
+    agendaGoals: [],
+    skipStarterSeeds: true,
+    systemResetZero: true,
     revision: 0,
-    versao: "3.0-CloudEngine",
+    versao: "3.5-CloudEngine",
   };
 }
 
@@ -522,17 +500,27 @@ class CloudStorageService {
     }
   }
 
-  private hydrateFromRemote(raw: any): void {
+  private hydrateFromRemote(
+    raw: any,
+    options: { authoritative?: boolean } = {}
+  ): void {
     if (!raw || typeof raw !== "object") return;
     const payload = raw.data && typeof raw.data === "object" && !Array.isArray(raw.leads)
       ? raw.data
       : raw;
+    const authoritative = options.authoritative === true;
 
-    const deletedSet = new Set<string>(
-      Array.isArray(payload.deletedLpIds)
-        ? payload.deletedLpIds.map(String)
-        : this.db.deletedLpIds.map(String)
-    );
+    const deletedSet = authoritative
+      ? new Set<string>(
+          Array.isArray(payload.deletedLpIds)
+            ? payload.deletedLpIds.map(String)
+            : []
+        )
+      : new Set<string>(
+          Array.isArray(payload.deletedLpIds)
+            ? payload.deletedLpIds.map(String)
+            : this.db.deletedLpIds.map(String)
+        );
 
     const rawRemoteLps = Array.isArray(payload.landingPages)
       ? payload.landingPages
@@ -582,12 +570,6 @@ class CloudStorageService {
 
     const remoteSurveys = Array.isArray(payload.surveys) ? payload.surveys : null;
     const mergedSurveysMap = new Map<string, Survey>();
-    for (const s of DEFAULT_SURVEYS_LIST) {
-      mergedSurveysMap.set(s.id, {
-        ...s,
-        questions: s.questions ? JSON.parse(JSON.stringify(s.questions)) : [],
-      });
-    }
     if (remoteSurveys) {
       for (const s of remoteSurveys) {
         if (s && s.id) {
@@ -611,18 +593,40 @@ class CloudStorageService {
         ? []
         : this.db.landingPages;
 
+    const mergedLpIds = new Set(
+      mergedLandingPages.flatMap((p) =>
+        [p?.id ? String(p.id) : "", p?.slug ? String(p.slug) : ""].filter(Boolean)
+      )
+    );
+
     const incomingActive = payload.activePreviewPage;
+    const currentActive = this.db.activePreviewPage;
+    const currentActiveStillValid =
+      !authoritative &&
+      currentActive &&
+      !deletedSet.has(String(currentActive.id || "")) &&
+      (!Array.isArray(payload.landingPages) ||
+        mergedLpIds.has(String(currentActive.id || "")) ||
+        (currentActive.slug && mergedLpIds.has(String(currentActive.slug))));
+
     const nextActivePreviewPage =
       incomingActive &&
       !deletedSet.has(String(incomingActive.id || "")) &&
       hasFullLpContentCloud(incomingActive) &&
-      (!this.db.activePreviewPage ||
-        getLpTimestampMs(incomingActive) >= getLpTimestampMs(this.db.activePreviewPage))
+      (!Array.isArray(payload.landingPages) ||
+        mergedLpIds.has(String(incomingActive.id || "")) ||
+        (incomingActive.slug && mergedLpIds.has(String(incomingActive.slug)))) &&
+      (!currentActiveStillValid ||
+        getLpTimestampMs(incomingActive) >= getLpTimestampMs(currentActive))
         ? incomingActive
-        : this.db.activePreviewPage;
+        : currentActiveStillValid
+        ? currentActive
+        : null;
 
     const nextLpAnalytics = mirrorFullLpsToAnalytics(
-      { ...(this.db.lpAnalytics || {}), ...(payload.lpAnalytics || {}) },
+      authoritative
+        ? { ...(payload.lpAnalytics || {}), configsById: {} }
+        : { ...(this.db.lpAnalytics || {}), ...(payload.lpAnalytics || {}) },
       [...mergedLandingPages, ...(nextActivePreviewPage ? [nextActivePreviewPage] : [])],
       deletedSet
     );
@@ -632,6 +636,8 @@ class CloudStorageService {
       leads: Array.isArray(payload.leads) ? payload.leads : this.db.leads,
       leads_landing_pages: Array.isArray(payload.leads_landing_pages)
         ? payload.leads_landing_pages
+        : authoritative
+        ? []
         : this.db.leads_landing_pages,
       landingPages: mergedLandingPages,
       activePreviewPage: nextActivePreviewPage,
@@ -652,10 +658,9 @@ class CloudStorageService {
         : Array.isArray(payload.pipelineHistory)
         ? payload.pipelineHistory
         : this.db.historico_pipeline,
-      playbooks:
-        Array.isArray(payload.playbooks) && payload.playbooks.length > 0
-          ? payload.playbooks
-          : this.db.playbooks,
+      playbooks: Array.isArray(payload.playbooks)
+        ? payload.playbooks
+        : this.db.playbooks,
       objections: Array.isArray(payload.objections)
         ? payload.objections
         : this.db.objections,
@@ -737,24 +742,24 @@ class CloudStorageService {
       agendaCustomItems: Array.isArray(payload.agendaCustomItems)
         ? payload.agendaCustomItems
         : this.db.agendaCustomItems,
+      agendaGoals: Array.isArray(payload.agendaGoals)
+        ? payload.agendaGoals
+        : Array.isArray(payload.metas)
+        ? payload.metas
+        : this.db.agendaGoals,
+      skipStarterSeeds:
+        payload.skipStarterSeeds !== undefined
+          ? Boolean(payload.skipStarterSeeds)
+          : true,
+      systemResetZero:
+        payload.systemResetZero !== undefined
+          ? Boolean(payload.systemResetZero)
+          : Boolean(this.db.systemResetZero),
+      resetAt: payload.resetAt !== undefined ? payload.resetAt : this.db.resetAt,
       revision: Number(payload.revision) || this.db.revision,
       ultimoBackup: payload.ultimoBackup || this.db.ultimoBackup,
-      versao: payload.versao || "3.0-CloudEngine",
+      versao: payload.versao || "3.5-CloudEngine",
     };
-
-    const clearedByUser =
-      typeof window !== "undefined" &&
-      Boolean(window.localStorage.getItem("salead_agenda_cleared_by_user"));
-    if (
-      !clearedByUser &&
-      this.db.agendaEvents.length === 0 &&
-      this.db.agendaBookings.length === 0
-    ) {
-      const seed = createStarterAgendaSeed();
-      this.db.agendaEvents = seed.events;
-      this.db.agendaSchedules = seed.schedules;
-      this.db.agendaFormFields = seed.fields;
-    }
 
     // Auto-correção de horários legados cujos dias_aplicaveis ficaram desconectados de dias_semana do evento
     if (Array.isArray(this.db.agendaSchedules) && this.db.agendaSchedules.length > 0) {
@@ -777,6 +782,7 @@ class CloudStorageService {
     }
 
     saveLocalDatabaseRoot(this.db);
+    processExpiredNoShowTransitions(this.db);
     if (Array.isArray(payload.agendaEvents) && !this.status.pendingWrite) {
       this.syncAgendaToServer().catch(() => {});
     }
@@ -797,6 +803,7 @@ class CloudStorageService {
           agendaFormResponses: this.db.agendaFormResponses || [],
           agendaWaitlist: this.db.agendaWaitlist || [],
           agendaCustomItems: this.db.agendaCustomItems || [],
+          agendaGoals: this.db.agendaGoals || [],
           company: this.db.company,
           products: this.db.products,
         }),
@@ -882,12 +889,17 @@ class CloudStorageService {
             Array.isArray(json.agendaCustomItems) && (!this.status.loadedFromCloud || json.agendaCustomItems.length > 0)
               ? json.agendaCustomItems
               : this.db.agendaCustomItems,
+          agendaGoals:
+            Array.isArray(json.agendaGoals) && (!this.status.loadedFromCloud || json.agendaGoals.length > 0)
+              ? json.agendaGoals
+              : this.db.agendaGoals,
           company: json.company || this.db.company,
           products:
             Array.isArray(json.products) && json.products.length > 0
               ? json.products
               : this.db.products,
         };
+        processExpiredNoShowTransitions(this.db);
         this.emit(false);
       }
       return json;
@@ -951,7 +963,10 @@ class CloudStorageService {
 
   async pullNow(forceReadSheets = false, nocache = false): Promise<CloudDatabase | null> {
     if (typeof window === "undefined") return this.db;
-    if (this.isPulling || this.isPushing || this.status.pendingWrite) {
+    if (this.isPulling || this.isPushing) {
+      return null;
+    }
+    if (!forceReadSheets && this.status.pendingWrite) {
       return null;
     }
     if (
@@ -967,6 +982,14 @@ class CloudStorageService {
     const url = cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL;
     if (!url) return null;
 
+    if (forceReadSheets) {
+      if (this.pushTimer) {
+        clearTimeout(this.pushTimer);
+        this.pushTimer = null;
+      }
+      this.status.pendingWrite = false;
+    }
+
     try {
       this.isPulling = true;
       this.status.syncing = true;
@@ -976,13 +999,21 @@ class CloudStorageService {
         : await fetchFromGoogleDrive<any>(url, nocache);
 
       if (remote && typeof remote === "object") {
-        // Re-check dirty flag before overwriting RAM
-        if (!this.status.pendingWrite && !this.isPushing) {
-          this.hydrateFromRemote(remote);
+        // Re-check dirty flag before overwriting RAM (unless explicit forceReadSheets)
+        if (forceReadSheets || (!this.status.pendingWrite && !this.isPushing)) {
+          this.hydrateFromRemote(remote, { authoritative: forceReadSheets });
           this.status.loadedFromCloud = true;
           this.status.lastSyncTimestamp = Date.now();
           this.status.lastError = null;
           this.emit(false);
+
+          if (forceReadSheets) {
+            fetch("/api/drive/sync", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ data: { ...this.db, _replaceMode: true } }),
+            }).catch(() => {});
+          }
         }
       }
       return this.db;
@@ -1141,6 +1172,156 @@ class CloudStorageService {
       db: this.db,
       synced,
       error: this.status.lastError,
+    };
+  }
+
+  async resetSystemToZero(): Promise<{
+    checkpointFileName: string;
+    spreadsheetBackupName?: string;
+    spreadsheetUrl?: string;
+    spreadsheetName?: string;
+    db: CloudDatabase;
+  }> {
+    if (this.pushTimer) {
+      clearTimeout(this.pushTimer);
+      this.pushTimer = null;
+    }
+
+    const clientBackup = JSON.parse(JSON.stringify(this.db));
+    const resetIso = new Date().toISOString();
+
+    const zeroedDb: CloudDatabase = {
+      leads: [],
+      leads_landing_pages: [],
+      landingPages: [],
+      surveys: [],
+      surveyResponses: [],
+      tasks: [],
+      products: [],
+      pipelines:
+        Array.isArray(this.db.pipelines) && this.db.pipelines.length > 0
+          ? JSON.parse(JSON.stringify(this.db.pipelines))
+          : JSON.parse(JSON.stringify(DEFAULT_PIPELINES)),
+      historico_pipeline: [],
+      playbooks: [],
+      objections: [],
+      automations: [],
+      handoffRules: [],
+      stageWorkflows: {},
+      marketingInvestments: [],
+      users: [],
+      company: this.db.company || {
+        id: "00000000-0000-0000-0000-000000000000",
+        name: "Minha Empresa",
+      },
+      aiConfig: this.db.aiConfig || null,
+      visibility:
+        this.db.visibility || JSON.parse(JSON.stringify(DEFAULT_VISIBILITY)),
+      slaThresholds:
+        this.db.slaThresholds || { alerta: 24, critico: 48, vencido: 72 },
+      leadRoutingConfig:
+        this.db.leadRoutingConfig || { ...DEFAULT_LEAD_ROUTING_CONFIG },
+      rolePermissions:
+        this.db.rolePermissions || { ...DEFAULT_ROLE_PERMISSIONS },
+      roleModulePermissions:
+        this.db.roleModulePermissions || { ...DEFAULT_ROLE_MODULES },
+      userModulePermissions: this.db.userModulePermissions || {},
+      workingDays: Array.isArray(this.db.workingDays)
+        ? this.db.workingDays
+        : [1, 2, 3, 4, 5],
+      holidays: Array.isArray(this.db.holidays) ? this.db.holidays : [],
+      funnelTypes:
+        Array.isArray(this.db.funnelTypes) && this.db.funnelTypes.length > 0
+          ? this.db.funnelTypes
+          : ["Voucher", "Ebook", "Webinar", "Diagnóstico"],
+      deletedLpIds: [],
+      activePreviewPage: null,
+      lpAnalytics: {},
+      automationLogs: [],
+      brandIdentity: null,
+      agendaEvents: [],
+      agendaSchedules: [],
+      agendaBlocks: [],
+      agendaBookings: [],
+      agendaFormFields: [],
+      agendaFormResponses: [],
+      agendaWaitlist: [],
+      agendaCustomItems: [],
+      agendaGoals: [],
+      skipStarterSeeds: true,
+      systemResetZero: true,
+      resetAt: resetIso,
+      revision: (Number(this.db.revision) || 0) + 1,
+      ultimoBackup: resetIso,
+      versao: "3.5-ResetZero",
+    };
+
+    let checkpointFileName = `Checkpoint-PreReset-${resetIso.slice(0, 19).replace(/[:T]/g, "-")}.json`;
+    let spreadsheetBackupName: string | undefined;
+    let spreadsheetUrl: string | undefined = this.status.spreadsheetUrl;
+    let spreadsheetName: string | undefined = this.status.spreadsheetName;
+
+    const cfg = getDriveConfig();
+    const url = cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL;
+
+    if (url) {
+      this.isPushing = true;
+      this.status.syncing = true;
+      this.status.lastError = null;
+      this.emit(false);
+      try {
+        const driveRes = await resetSystemInDrive(clientBackup, url);
+        if (driveRes.checkpointFileName) {
+          checkpointFileName = driveRes.checkpointFileName;
+        }
+        spreadsheetBackupName = driveRes.spreadsheetBackupName;
+        if (driveRes.spreadsheetUrl) spreadsheetUrl = driveRes.spreadsheetUrl;
+        if (driveRes.spreadsheetName) spreadsheetName = driveRes.spreadsheetName;
+        if (driveRes.data && typeof driveRes.data === "object") {
+          Object.assign(zeroedDb, {
+            ...driveRes.data,
+            skipStarterSeeds: true,
+            systemResetZero: true,
+            resetAt: driveRes.data.resetAt || resetIso,
+          });
+        }
+      } finally {
+        this.isPushing = false;
+        this.status.syncing = false;
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("salead_agenda_cleared_by_user", "1");
+        legacyPurged = false;
+        purgeLegacyBusinessLocalStorage();
+      } catch {}
+      await fetch("/api/system/reset", { method: "POST" }).catch(() => {});
+      await fetch("/api/drive/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: { ...zeroedDb, _replaceMode: true } }),
+      }).catch(() => {});
+    }
+
+    this.db = zeroedDb;
+    saveLocalDatabaseRoot(this.db);
+    this.status.pendingWrite = false;
+    this.status.loadedFromCloud = true;
+    this.status.lastPushTimestamp = Date.now();
+    this.status.lastSyncTimestamp = Date.now();
+    this.status.dirtyRevision += 1;
+    if (spreadsheetUrl) this.status.spreadsheetUrl = spreadsheetUrl;
+    if (spreadsheetName) this.status.spreadsheetName = spreadsheetName;
+    this.emit(true);
+
+    return {
+      checkpointFileName,
+      spreadsheetBackupName,
+      spreadsheetUrl,
+      spreadsheetName,
+      db: this.db,
     };
   }
 

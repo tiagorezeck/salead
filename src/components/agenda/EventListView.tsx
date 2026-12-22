@@ -18,6 +18,9 @@ import {
   Repeat,
   Sparkles,
   X,
+  Eye,
+  Target,
+  FileJson,
 } from "lucide-react";
 import type {
   AgendaBooking,
@@ -28,7 +31,12 @@ import type {
   AgendaSchedule,
 } from "@/types/agenda";
 import type { EventModalTab } from "@/components/agenda/EventModal";
-import { buildPublicAgendaPath, formatDateBR } from "@/lib/agenda-engine";
+import {
+  buildPublicAgendaPath,
+  computeEventPricingSummary,
+  formatCurrencyBRL,
+  formatDateBR,
+} from "@/lib/agenda-engine";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -37,12 +45,14 @@ interface EventListViewProps {
   schedules: AgendaSchedule[];
   bookings: AgendaBooking[];
   formFields: AgendaFormField[];
-  products?: Array<{ id: string; name: string; salePrice?: number }>;
+  products?: Array<{ id: string; name: string; salePrice?: number; installments?: number }>;
   onCreateEvent: () => void;
   onEditEvent: (ev: AgendaEvent, initialTab?: EventModalTab) => void;
   onOpenFormBuilder: (ev: AgendaEvent) => void;
   onOpenAvailability: (ev: AgendaEvent) => void;
   onOpenQRCode: (ev: AgendaEvent) => void;
+  onOpenGoals?: (ev: AgendaEvent) => void;
+  onOpenProtocols?: (ev: AgendaEvent) => void;
   onDuplicateEvent: (idEvento: string) => Promise<any>;
   onDeleteEvent: (idEvento: string) => Promise<any>;
   onToggleStatus: (ev: AgendaEvent) => Promise<any>;
@@ -95,6 +105,8 @@ export const EventListView: React.FC<EventListViewProps> = ({
   onOpenFormBuilder,
   onOpenAvailability,
   onOpenQRCode,
+  onOpenGoals,
+  onOpenProtocols,
   onDuplicateEvent,
   onDeleteEvent,
   onToggleStatus,
@@ -107,6 +119,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [agendadosModalEvent, setAgendadosModalEvent] = useState<AgendaEvent | null>(null);
   const [confirmDeleteBookingId, setConfirmDeleteBookingId] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   const agendadosDoModal = useMemo(() => {
     if (!agendadosModalEvent) return [];
@@ -216,13 +229,13 @@ export const EventListView: React.FC<EventListViewProps> = ({
           Nenhum evento corresponde aos filtros selecionados.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4">
+        <div className="grid grid-cols-1 gap-3">
           {filteredEvents.map((ev) => {
             const horariosDoEvento = schedules.filter(
               (h) => h.id_evento === ev.id_evento && h.ativo !== false
             );
             const totalAgendamentos = bookings.filter(
-              (a) => a.id_evento === ev.id_evento && a.status === "CONFIRMADO"
+              (a) => a.id_evento === ev.id_evento && a.status !== "CANCELADO"
             ).length;
             const camposCount = formFields.filter(
               (c) => c.id_evento === ev.id_evento && c.ativo !== false
@@ -230,263 +243,297 @@ export const EventListView: React.FC<EventListViewProps> = ({
             const linkedProduct = ev.product_id
               ? products.find((p) => p.id === ev.product_id)
               : undefined;
+            const pricing = computeEventPricingSummary(ev, linkedProduct);
             const publicPath = buildPublicAgendaPath(ev.slug);
 
             return (
               <div
                 key={ev.id_evento}
-                className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl hover:border-neutral-300 dark:hover:border-neutral-700 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-6 shadow-sm"
+                className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl hover:border-neutral-300 dark:hover:border-neutral-700 transition-all flex flex-col gap-2.5 shadow-sm"
               >
-                {/* Lado Esquerdo: Dados do Evento */}
-                <div className="space-y-3 flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="text-base font-bold text-neutral-900 dark:text-white tracking-tight">
-                      {ev.nome}
-                    </h3>
-                    <div className="flex items-center gap-2 text-xs">
-                      {getStatusBadge(ev.status)}
-                      <span className="text-neutral-300 dark:text-neutral-600">·</span>
-                      <span className="font-mono text-neutral-500 dark:text-neutral-400">
-                        {ev.id_evento}
-                      </span>
+                {/* Linha 1: Identidade do Evento + Ações de Controle Rápido */}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 flex-1 min-w-0">
+                    {ev.imagem_url && !brokenImages[ev.id_evento] && (
+                      <img
+                        src={ev.imagem_url}
+                        alt={ev.nome}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenImages((prev) => ({ ...prev, [ev.id_evento]: true }))
+                        }
+                        className="w-10 h-10 rounded-xl object-cover border border-neutral-200 dark:border-neutral-800 shrink-0 bg-neutral-100 dark:bg-neutral-800"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white tracking-tight truncate">
+                          {ev.nome}
+                        </h3>
+                        {getStatusBadge(ev.status)}
+                        <span className="text-neutral-300 dark:text-neutral-600 text-xs">·</span>
+                        <span className="font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {ev.id_evento}
+                        </span>
+                      </div>
+                      <p className="text-xs text-neutral-600 dark:text-neutral-400 truncate">
+                        {ev.descricao || "Sem descrição cadastrada."}
+                      </p>
                     </div>
                   </div>
 
-                  <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 max-w-2xl">
-                    {ev.descricao || "Sem descrição cadastrada."}
-                  </p>
+                  {/* Controles de Estado e Edição */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onToggleStatus(ev)}
+                      title={
+                        ev.status === "PUBLICADO"
+                          ? "Pausar agendamentos"
+                          : "Publicar e abrir agendamentos"
+                      }
+                      className={cn(
+                        "p-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition-colors cursor-pointer",
+                        ev.status === "PUBLICADO"
+                          ? "hover:text-amber-500"
+                          : "hover:text-emerald-500"
+                      )}
+                    >
+                      {ev.status === "PUBLICADO" ? (
+                        <Pause className="w-3.5 h-3.5" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )}
+                    </button>
 
-                  {/* Produto Atrelado + Campo Obrigatório de Local */}
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    {linkedProduct && (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-medium">
-                        <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>{linkedProduct.name}</span>
-                        {Number(linkedProduct.salePrice || 0) > 0 && (
-                          <strong className="font-mono ml-1">
-                            ·{" "}
-                            {Number(linkedProduct.salePrice).toLocaleString("pt-BR", {
-                              style: "currency",
-                              currency: "BRL",
-                            })}
-                          </strong>
-                        )}
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/60 text-orange-800 dark:text-orange-300 font-medium">
-                      <MapPin className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                      <span>
-                        Campo obrigatório: {ev.label_local?.trim() || "Bairro / Escola / Local"}
-                      </span>
-                    </span>
-                  </div>
+                    <button
+                      type="button"
+                      onClick={() => onDuplicateEvent(ev.id_evento)}
+                      title="Duplicar Evento"
+                      className="p-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
 
-                  {/* Metadados */}
-                  <div className="flex flex-wrap items-center gap-y-1 gap-x-2 text-xs text-neutral-500 dark:text-neutral-400">
-                    {ev.modo_datas === "DATAS_ESPECIFICAS" ? (
-                      <span className="flex items-center gap-1 text-orange-600 dark:text-orange-400 font-medium">
-                        <Calendar className="w-3.5 h-3.5" />
-                        Datas específicas ({(ev.datas_especificas || []).length} dia
-                        {(ev.datas_especificas || []).length !== 1 ? "s" : ""})
-                      </span>
-                    ) : ev.modo_datas === "SEMANAL" ||
-                      ev.modo_datas === "MENSAL" ||
-                      ev.modo_datas === "TOTAL" ||
-                      ev.recorrencia_ativa ||
-                      !ev.data_fim ? (
-                      <span className="flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
-                        <Repeat className="w-3.5 h-3.5" />
-                        {ev.modo_datas === "SEMANAL"
-                          ? "Semanal"
-                          : ev.modo_datas === "MENSAL"
-                          ? "Mensal"
-                          : ev.modo_datas === "TOTAL"
-                          ? "Anual / Total"
-                          : "Recorrente"}{" "}
-                        ({(ev.dias_semana || []).join(", ")})
-                        {ev.data_inicio ? ` · a partir de ${formatDateBR(ev.data_inicio)}` : " · Contínuo"}
-                      </span>
+                    <button
+                      type="button"
+                      onClick={() => onEditEvent(ev)}
+                      title="Editar Evento"
+                      className="p-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+
+                    {confirmDeleteId === ev.id_evento ? (
+                      <div className="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1 text-[11px]">
+                        <span className="text-rose-700 dark:text-rose-300 font-semibold">
+                          Excluir?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteEvent(ev.id_evento);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
+                        >
+                          Sim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
+                        >
+                          Não
+                        </button>
+                      </div>
                     ) : (
-                      <span className="flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
-                        <Calendar className="w-3.5 h-3.5 text-neutral-400" />
-                        {formatDateBR(ev.data_inicio)} até {formatDateBR(ev.data_fim)} (
-                        {(ev.dias_semana || []).join(", ")})
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(ev.id_evento)}
+                        title="Excluir Evento"
+                        className="p-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-rose-500 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     )}
-                    <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
-                      <Clock className="w-3.5 h-3.5 text-neutral-400" />
-                      {ev.duracao_minutos} min por atendimento
-                    </span>
-                    <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
-                      <Users className="w-3.5 h-3.5 text-neutral-400" />
-                      <strong className="text-orange-600 dark:text-orange-400 font-mono tabular-nums">
-                        {ev.capacidade_padrao} vagas
-                      </strong>{" "}
-                      por horário
-                    </span>
-                    <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-mono text-neutral-500 dark:text-neutral-400">
-                      {horariosDoEvento.length} horário{horariosDoEvento.length !== 1 ? "s" : ""} ativo
-                      {horariosDoEvento.length !== 1 ? "s" : ""}
-                    </span>
-                    <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-mono text-neutral-500 dark:text-neutral-400">
-                      {totalAgendamentos} agendamento{totalAgendamentos !== 1 ? "s" : ""}
-                    </span>
                   </div>
                 </div>
 
-                {/* Lado Direito: Ações */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-neutral-100 dark:border-neutral-800">
-                  {/* Status Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => onToggleStatus(ev)}
-                    title={
-                      ev.status === "PUBLICADO"
-                        ? "Pausar agendamentos"
-                        : "Publicar e abrir agendamentos"
-                    }
-                    className={cn(
-                      "p-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition-colors cursor-pointer",
-                      ev.status === "PUBLICADO"
-                        ? "hover:text-amber-500"
-                        : "hover:text-emerald-500"
-                    )}
-                  >
-                    {ev.status === "PUBLICADO" ? (
-                      <Pause className="w-4 h-4" />
-                    ) : (
-                      <Play className="w-4 h-4" />
-                    )}
-                  </button>
-
-                  {/* QR Code & Link */}
-                  <button
-                    type="button"
-                    onClick={() => onOpenQRCode(ev)}
-                    title="Ver QR Code e Compartilhar Link"
-                    className="px-3 py-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="hidden sm:inline">QR Code</span>
-                  </button>
-
-                  {/* Abrir Página Pública (Fluxo Data -> Horário -> Questionário) */}
-                  <a
-                    href={publicPath}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Abrir página pública independente (1. Data -> 2. Horário -> 3. Dados)"
-                    className="px-3 py-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 text-blue-500" />
-                    <span className="hidden sm:inline">Página Pública</span>
-                  </a>
-
-                  {/* Agendados */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAgendadosModalEvent(ev);
-                      setConfirmDeleteBookingId(null);
-                    }}
-                    title="Ver lista de pessoas agendadas neste evento"
-                    className="px-2.5 py-2 bg-neutral-50 hover:bg-orange-50 dark:bg-neutral-950 dark:hover:bg-orange-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-orange-300 dark:hover:border-orange-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="hidden sm:inline">Agendados</span>
-                    <span className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono font-bold tabular-nums">
-                      {totalAgendamentos}
+                {/* Linha 2: Metadados, Preço & Campo Obrigatório distribuídos horizontalmente */}
+                <div className="flex flex-wrap items-center gap-y-1.5 gap-x-2.5 text-xs text-neutral-500 dark:text-neutral-400">
+                  {ev.modo_datas === "DATAS_ESPECIFICAS" ? (
+                    <span className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400 font-medium">
+                      <Calendar className="w-3.5 h-3.5" />
+                      Datas específicas ({(ev.datas_especificas || []).length} dia
+                      {(ev.datas_especificas || []).length !== 1 ? "s" : ""})
                     </span>
-                  </button>
-
-                  {/* Disponibilidade */}
-                  <button
-                    type="button"
-                    onClick={() => onOpenAvailability(ev)}
-                    title="Gerenciar Vagas e Bloqueios (Disponibilidade)"
-                    className="px-2.5 py-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Clock className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="hidden xl:inline">Disponibilidade</span>
-                  </button>
-
-                  {/* Formulário Dinâmico */}
-                  <button
-                    type="button"
-                    onClick={() => onOpenFormBuilder(ev)}
-                    title={`Editar formulário de captação (${camposCount} campos)`}
-                    className="px-2.5 py-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-                    <span className="hidden xl:inline">Formulário ({camposCount})</span>
-                  </button>
-
-                  {/* Duplicar */}
-                  <button
-                    type="button"
-                    onClick={() => onDuplicateEvent(ev.id_evento)}
-                    title="Duplicar Evento"
-                    className="p-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Copy className="w-4 h-4" />
-                  </button>
-
-                  {/* Editar */}
-                  <button
-                    type="button"
-                    onClick={() => onEditEvent(ev)}
-                    title="Editar Evento"
-                    className="p-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </button>
-
-                  {/* Excluir (Confirmação inline) */}
-                  {confirmDeleteId === ev.id_evento ? (
-                    <div className="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1 text-[11px]">
-                      <span className="text-rose-700 dark:text-rose-300 font-semibold">
-                        Excluir?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onDeleteEvent(ev.id_evento);
-                          setConfirmDeleteId(null);
-                        }}
-                        className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
-                      >
-                        Sim
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
-                      >
-                        Não
-                      </button>
-                    </div>
+                  ) : ev.modo_datas === "SEMANAL" ||
+                    ev.modo_datas === "MENSAL" ||
+                    ev.modo_datas === "TOTAL" ||
+                    ev.recorrencia_ativa ||
+                    !ev.data_fim ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                      <Repeat className="w-3.5 h-3.5" />
+                      {ev.modo_datas === "SEMANAL"
+                        ? "Semanal"
+                        : ev.modo_datas === "MENSAL"
+                        ? "Mensal"
+                        : ev.modo_datas === "TOTAL"
+                        ? "Anual / Total"
+                        : "Recorrente"}{" "}
+                      ({(ev.dias_semana || []).join(", ")})
+                      {ev.data_inicio ? ` · a partir de ${formatDateBR(ev.data_inicio)}` : " · Contínuo"}
+                    </span>
                   ) : (
+                    <span className="inline-flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
+                      <Calendar className="w-3.5 h-3.5 text-neutral-400" />
+                      {formatDateBR(ev.data_inicio)} até {formatDateBR(ev.data_fim)} (
+                      {(ev.dias_semana || []).join(", ")})
+                    </span>
+                  )}
+
+                  <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-neutral-700 dark:text-neutral-300 tabular-nums">
+                    <Clock className="w-3.5 h-3.5 text-neutral-400" />
+                    {ev.duracao_minutos} min
+                  </span>
+
+                  <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
+                    <Users className="w-3.5 h-3.5 text-neutral-400" />
+                    <strong className="text-orange-600 dark:text-orange-400 font-mono tabular-nums">
+                      {ev.capacidade_padrao} vagas
+                    </strong>
+                    /horário
+                  </span>
+
+                  <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                    {horariosDoEvento.length} horário{horariosDoEvento.length !== 1 ? "s" : ""} ativo
+                    {horariosDoEvento.length !== 1 ? "s" : ""}
+                  </span>
+
+                  <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                    <Eye className="w-3.5 h-3.5 text-neutral-400" />
+                    {Number(ev.visitas || 0)} visita{Number(ev.visitas || 0) !== 1 ? "s" : ""}
+                  </span>
+
+                  {pricing.hasPricing && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-medium">
+                      <Tag className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      <span>{pricing.nome || "Produto"}</span>
+                      {pricing.valorFinal > 0 && (
+                        <strong className="font-mono tabular-nums">
+                          {pricing.parcelas > 1 && pricing.valorMensal > 0
+                            ? `· ${pricing.parcelas}x ${formatCurrencyBRL(pricing.valorMensal)}`
+                            : `· ${formatCurrencyBRL(pricing.valorFinal)}`}
+                        </strong>
+                      )}
+                    </span>
+                  )}
+
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/60 text-orange-800 dark:text-orange-300 font-medium">
+                    <MapPin className="w-3 h-3 text-orange-600 dark:text-orange-400" />
+                    <span>{ev.label_local?.trim() || "Bairro / Escola / Local"}</span>
+                  </span>
+                </div>
+
+                {/* Linha 3: Barra de Ações do Evento */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-neutral-100 dark:border-neutral-800">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteId(ev.id_evento)}
-                      title="Excluir Evento"
-                      className="p-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-rose-500 transition-colors cursor-pointer"
+                      onClick={() => {
+                        setAgendadosModalEvent(ev);
+                        setConfirmDeleteBookingId(null);
+                      }}
+                      title="Ver lista de pessoas agendadas neste evento"
+                      className="px-2.5 py-1.5 bg-neutral-50 hover:bg-orange-50 dark:bg-neutral-950 dark:hover:bg-orange-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-orange-300 dark:hover:border-orange-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Users className="w-3.5 h-3.5 text-orange-500" />
+                      <span>Agendados</span>
+                      <span className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono font-bold tabular-nums">
+                        {totalAgendamentos}
+                      </span>
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenAvailability(ev)}
+                      title="Gerenciar Vagas e Bloqueios (Disponibilidade)"
+                      className="px-2.5 py-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-orange-500" />
+                      <span>Disponibilidade</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenFormBuilder(ev)}
+                      title={`Editar formulário de captação (${camposCount} campos)`}
+                      className="px-2.5 py-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Formulário ({camposCount})</span>
+                    </button>
+
+                    {onOpenGoals && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenGoals(ev)}
+                        title="Abrir metas e métricas deste evento"
+                        className="px-2.5 py-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Target className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Metas</span>
+                      </button>
+                    )}
+
+                    {onOpenProtocols && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProtocols(ev)}
+                        title="Consultar e restaurar protocolos deste evento"
+                        className="px-2.5 py-1.5 bg-neutral-50 hover:bg-emerald-50 dark:bg-neutral-950 dark:hover:bg-emerald-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-emerald-300 dark:hover:border-emerald-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-emerald-700 dark:hover:text-emerald-400 flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <FileJson className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Protocolos</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenQRCode(ev)}
+                      title="Ver QR Code e Compartilhar Link"
+                      className="px-2.5 py-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5 text-orange-500" />
+                      <span>QR Code</span>
+                    </button>
+
+                    <a
+                      href={publicPath}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Abrir página pública independente (1. Data -> 2. Horário -> 3. Dados)"
+                      className="px-2.5 py-1.5 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1.5 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-blue-500" />
+                      <span>Página Pública</span>
+                    </a>
+                  </div>
                 </div>
               </div>
             );
@@ -546,7 +593,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
                         const statusStyle =
                           pessoa.status === "REALIZADO"
                             ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
-                            : pessoa.status === "CANCELADO"
+                            : pessoa.status === "CANCELADO" || pessoa.status === "NO_SHOW"
                             ? "bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
                             : "bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200";
 
@@ -561,7 +608,24 @@ export const EventListView: React.FC<EventListViewProps> = ({
                             )}
                           >
                             <td className="py-3 px-4 font-semibold text-neutral-900 dark:text-white">
-                              {pessoa.lead_nome || "Participante"}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{pessoa.lead_nome || "Participante"}</span>
+                                {pessoa.tipo_atendimento === "ENCAIXE" && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[9px] font-bold uppercase">
+                                    Encaixe Extra
+                                  </span>
+                                )}
+                                {pessoa.tipo_atendimento === "AVULSO" && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-700 dark:text-sky-300 text-[9px] font-bold uppercase">
+                                    Avulso
+                                  </span>
+                                )}
+                              </div>
+                              {pessoa.protocolo && (
+                                <div className="text-[10px] font-mono text-neutral-400 mt-0.5">
+                                  {pessoa.protocolo}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4 font-mono text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
                               {pessoa.lead_whatsapp || "Sem telefone"}

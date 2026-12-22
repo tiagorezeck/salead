@@ -1,6 +1,6 @@
 // =========================================================================
-// GOOGLE APPS SCRIPT (Code.gs) - MOTOR SALEAD DATABASE NO GOOGLE DRIVE + SHEETS v3.3
-// Arquitetura Speed-Engine (Cache-First antes de DriveApp, Índice O(1) por Slug, IDs em ScriptProperties)
+// GOOGLE APPS SCRIPT (Code.gs) - MOTOR SALEAD DATABASE NO GOOGLE DRIVE + SHEETS v3.5
+// Arquitetura Speed-Engine + Sheets-Authoritative + Checkpoint & Reset Total
 // =========================================================================
 // Guia Rápido de Atualização / Publicação no Google Apps Script:
 // 1. Abra script.google.com e abra seu projeto atual do SALEAD.
@@ -10,15 +10,14 @@
 // 5. No lápis (Editar) > Versão: selecione "Nova versão" > Quem pode acessar: "Qualquer pessoa" > "Implantar".
 //    (Ou crie uma Nova Implantação tipo "App da Web" com acesso "Qualquer pessoa" e cole a URL /exec no sistema).
 //
-// O QUE HÁ DE NOVO NA VERSÃO 3.3 (SPEED-ENGINE PARA ABERTURA DE LP < 1.5s):
-// ⚡ CacheService antes do DriveApp: GET_PUBLIC_LP e GET_PUBLIC_SURVEY respondem em ~150ms sem listar pastas.
-// 🗂️ Índice O(1) por Slug (lp_index.json) + IDs em ScriptProperties: Zero varredura de arquivos no Drive.
-// 📦 Cache Chunked por LP (até 650KB) + TTL de 6 horas: Mesmo LPs grandes com imagens ficam em RAM do Google.
-// 🎯 Pesquisa vinculada embutida na resposta da LP: Elimina segunda viagem de rede.
+// O QUE HÁ DE NOVO NA VERSÃO 3.5 (RESET DO ZERO COM CHECKPOINT + LEITURA TOTAL DO SHEETS):
+// 🔄 Novo comando RESET_SYSTEM: cria checkpoint JSON + cópia da planilha em Backups e zera 100% das abas para começar do 0 dados.
+// 👁️ Revela abas ocultas, remove filtros travados e reexibe 100% das linhas/colunas ocultas em todas as abas.
+// 📊 FORCE_READ_SHEETS otimizado (1 passada única) com detecção flexível de colunas e recuperação de Respostas, Playbooks, Agenda e Histórico.
 // =========================================================================
 
 export const SALEAD_GOOGLE_APPS_SCRIPT_CODE = `// =========================================================================
-// MOTOR UNIVERSAL SALEAD v3.3: SPEED-ENGINE + FAST-SHEETS + DRIVE
+// MOTOR UNIVERSAL SALEAD v3.5: SPEED-ENGINE + AUTHORITATIVE SHEETS + RESET TOTAL
 // =========================================================================
 
 const ROOT_FOLDER_NAME = "SALEAD";
@@ -26,7 +25,7 @@ const DATA_FOLDER_NAME = "AppDatabase_Data";
 const BACKUP_FOLDER_NAME = "Backups";
 const MEDIA_FOLDER_NAME = "Midia";
 const SPREADSHEET_BASE_NAME = "APP_DATABASE_SHEETS";
-const DEFAULT_SPREADSHEET_ID = "1BsOiK5dC7acweEnFEauh8aDXgKI9vIt4C9OVSw7jMu4";
+const DEFAULT_SPREADSHEET_ID = "";
 const ROOT_FILE_NAME = "database_root.json";
 const LP_INDEX_FILE_NAME = "lp_index.json";
 
@@ -107,18 +106,21 @@ function doGet(e) {
     var folders = getSaleadFolders();
     var folder = folders.data;
 
-    // 1. PING / TESTE DE CONEXÃO
-    if (action === "ping" || action === "test") {
+    // 1. PING / TESTE DE CONEXÃO & INSPEÇÃO DE DADOS EXISTENTES
+    if (action === "ping" || action === "test" || action === "CHECK_DRIVE_STATE") {
       var ss = getOrCreateSpreadsheet(folder);
       setupDailyBackupTrigger();
 
       var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
       var scriptSecret = PropertiesService.getScriptProperties().getProperty("API_SECRET") || "";
+      var driveState = inspectDriveDataState(folder, ss);
 
       return jsonResponse({
         status: "success",
         statusCode: 200,
         hasDatabase: true,
+        hasExistingData: driveState.hasExistingData,
+        dataSummary: driveState.dataSummary,
         securedWithToken: Boolean(scriptSecret),
         rootFolder: ROOT_FOLDER_NAME,
         folder: ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME,
@@ -129,9 +131,11 @@ function doGet(e) {
         cacheEnabled: true,
         chunkedCacheEnabled: true,
         lockEnabled: true,
-        version: "3.3-SpeedEngine",
+        version: "3.5-ResetAndFullSheets",
         timestamp: new Date().getTime(),
-        message: "Conexão ativa! Motor v3.3 Speed-Engine pronto (" + ss.getName() + " em " + ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME + ")."
+        message: driveState.hasExistingData
+          ? ("Conexão ativa! Encontrados " + driveState.dataSummary.totalRecords + " registros na planilha/Drive (" + ss.getName() + ").")
+          : ("Conexão ativa! Planilha limpa e pronta para início zerado (" + ss.getName() + " em " + ROOT_FOLDER_NAME + "/" + DATA_FOLDER_NAME + ").")
       });
     }
 
@@ -272,17 +276,22 @@ function doGet(e) {
       });
     }
 
-    // 6b. LEITURA COMPLETA DAS ABAS DA PLANILHA VIA GET
+    // 6b. LEITURA COMPLETA E AUTORITATIVA DAS ABAS DA PLANILHA VIA GET (REVELA LINHAS OCULTAS E RESPEITA EXCLUSÕES MANUAIS)
     if (action === "FORCE_READ_SHEETS" || action === "RECOVER_FROM_SHEETS" || action === "force_read") {
       var ssGet = getOrCreateSpreadsheet(folder);
       var forcedGet = readDatabaseRootRaw(folder) || {};
-      forcedGet = mergeSpreadsheetRecoveryIntoDb(ssGet, forcedGet);
+      forcedGet = mergeSpreadsheetRecoveryIntoDb(ssGet, forcedGet, { authoritative: true, folder: folder });
       forcedGet.ultimoBackup = new Date().toISOString();
+      forcedGet.revision = (Number(forcedGet.revision) || 0) + 1;
+      invalidateDatabaseCache();
       var serializedForcedGet = writeDatabaseRootObject(folder, forcedGet);
       putToChunkedCache(serializedForcedGet, CACHE_TTL_SECONDS);
       return jsonResponse({
         status: "success",
-        message: "Abas da planilha lidas com sucesso!",
+        authoritative: true,
+        message: "Todas as linhas ocultas/filtros foram liberados e as abas da planilha foram sincronizadas!",
+        leadsCount: forcedGet.leads ? forcedGet.leads.length : 0,
+        pagesCount: forcedGet.landingPages ? forcedGet.landingPages.length : 0,
         spreadsheetName: ssGet.getName(),
         spreadsheetUrl: ssGet.getUrl(),
         data: forcedGet
@@ -376,20 +385,22 @@ function doPost(e) {
     }
 
     // =========================================================================
-    // FORÇAR LEITURA DAS ABAS DO GOOGLE SHEETS E MESCLAR NO JSON MESTRE
+    // FORÇAR LEITURA AUTORITATIVA DAS ABAS DO GOOGLE SHEETS (REVELA OCULTOS + RESPEITA EXCLUSÕES MANUAIS)
     // =========================================================================
     if (action === "FORCE_READ_SHEETS" || action === "RECOVER_FROM_SHEETS" || action === "force_read") {
       var forcedData = readDatabaseRootRaw(folder) || {};
-      forcedData = mergeSpreadsheetRecoveryIntoDb(spreadsheet, forcedData);
+      forcedData = mergeSpreadsheetRecoveryIntoDb(spreadsheet, forcedData, { authoritative: true, folder: folder });
       forcedData.ultimoBackup = new Date().toISOString();
       forcedData.revision = (Number(forcedData.revision) || 0) + 1;
 
+      invalidateDatabaseCache();
       var serializedForced = writeDatabaseRootObject(folder, forcedData);
       putToChunkedCache(serializedForced, CACHE_TTL_SECONDS);
 
       return jsonResponse({
         status: "success",
-        message: "Todas as abas da planilha foram lidas com sucesso! " + (forcedData.leads ? forcedData.leads.length : 0) + " leads sincronizados.",
+        authoritative: true,
+        message: "Linhas ocultas liberadas e planilha sincronizada! " + (forcedData.leads ? forcedData.leads.length : 0) + " leads e " + (forcedData.landingPages ? forcedData.landingPages.length : 0) + " LPs ativos no Sheets.",
         leadsCount: forcedData.leads ? forcedData.leads.length : 0,
         pagesCount: forcedData.landingPages ? forcedData.landingPages.length : 0,
         spreadsheetName: spreadsheet.getName(),
@@ -428,6 +439,11 @@ function doPost(e) {
         playbooks: []
       };
       if (!Array.isArray(dbSaveLp.landingPages)) dbSaveLp.landingPages = [];
+      if (Array.isArray(dbSaveLp.deletedLpIds)) {
+        dbSaveLp.deletedLpIds = dbSaveLp.deletedLpIds.filter(function(did) {
+          return String(did) !== String(savedLp.id) && (!savedLp.slug || String(did) !== String(savedLp.slug));
+        });
+      }
       var existingLpIdx = dbSaveLp.landingPages.findIndex(function(p) {
         return p && (p.id === savedLp.id || (savedLp.slug && p.slug === savedLp.slug));
       });
@@ -717,8 +733,122 @@ function doPost(e) {
     }
 
     // =========================================================================
-    // CHECKPOINT / RESTAURAÇÃO
+    // CHECKPOINT / RESTAURAÇÃO / RESET TOTAL COM CHECKPOINT
     // =========================================================================
+    if (action === "RESET_SYSTEM") {
+      var tsReset = formatDate(new Date()).replace(/:/g, "-");
+      var existingRawReset = readDatabaseRootRaw(folder) || {};
+      var clientBackupReset = (payload.clientBackup && typeof payload.clientBackup === "object")
+        ? payload.clientBackup
+        : ((payload.data && typeof payload.data === "object") ? payload.data : {});
+      var snapshotBase = mergeDatabaseObjects(existingRawReset, clientBackupReset);
+      try {
+        snapshotBase = mergeSpreadsheetRecoveryIntoDb(spreadsheet, snapshotBase, { authoritative: false, folder: folder });
+      } catch (eRecReset) {}
+
+      var checkpointFileNameReset = "Checkpoint-PreReset-" + tsReset + ".json";
+      var snapshotObjReset = Object.assign({}, snapshotBase, {
+        checkpointType: "pre_reset",
+        exportedAt: new Date().toISOString()
+      });
+      var snapshotJsonStr = JSON.stringify(snapshotObjReset, null, 2);
+      folder.createFile(checkpointFileNameReset, snapshotJsonStr, MimeType.PLAIN_TEXT);
+
+      var backupFolderReset = getOrCreateFolder(BACKUP_FOLDER_NAME, folder);
+      backupFolderReset.createFile(checkpointFileNameReset, snapshotJsonStr, MimeType.PLAIN_TEXT);
+      var ssBackupName = "SHEETS_PRE_RESET_" + tsReset;
+      DriveApp.getFileById(spreadsheet.getId()).makeCopy(ssBackupName, backupFolderReset);
+
+      pruneLpFolderToIds(folder, []);
+      invalidateLpCache(snapshotBase.landingPages || []);
+      invalidateSurveyCache(snapshotBase.surveys || []);
+
+      var nowResetIso = new Date().toISOString();
+      var preservedPipelines = (Array.isArray(clientBackupReset.pipelines) && clientBackupReset.pipelines.length > 0)
+        ? clientBackupReset.pipelines
+        : (Array.isArray(existingRawReset.pipelines) ? existingRawReset.pipelines : []);
+
+      var cleanZeroDb = {
+        leads: [],
+        leads_landing_pages: [],
+        landingPages: [],
+        surveys: [],
+        surveyResponses: [],
+        tasks: [],
+        products: [],
+        pipelines: preservedPipelines,
+        historico_pipeline: [],
+        playbooks: [],
+        objections: [],
+        automations: [],
+        handoffRules: [],
+        stageWorkflows: {},
+        marketingInvestments: [],
+        users: [],
+        company: clientBackupReset.company || existingRawReset.company || { id: "00000000-0000-0000-0000-000000000000", name: "Minha Empresa" },
+        aiConfig: clientBackupReset.aiConfig || existingRawReset.aiConfig || null,
+        visibility: clientBackupReset.visibility || existingRawReset.visibility || null,
+        slaThresholds: clientBackupReset.slaThresholds || existingRawReset.slaThresholds || { alerta: 24, critico: 48, vencido: 72 },
+        leadRoutingConfig: clientBackupReset.leadRoutingConfig || existingRawReset.leadRoutingConfig || null,
+        rolePermissions: clientBackupReset.rolePermissions || existingRawReset.rolePermissions || null,
+        roleModulePermissions: clientBackupReset.roleModulePermissions || existingRawReset.roleModulePermissions || null,
+        userModulePermissions: clientBackupReset.userModulePermissions || existingRawReset.userModulePermissions || {},
+        workingDays: Array.isArray(clientBackupReset.workingDays) ? clientBackupReset.workingDays : (existingRawReset.workingDays || [1, 2, 3, 4, 5]),
+        holidays: Array.isArray(clientBackupReset.holidays) ? clientBackupReset.holidays : (existingRawReset.holidays || []),
+        funnelTypes: Array.isArray(clientBackupReset.funnelTypes) ? clientBackupReset.funnelTypes : (existingRawReset.funnelTypes || ["Voucher", "Ebook", "Webinar", "Diagnóstico"]),
+        deletedLpIds: [],
+        activePreviewPage: null,
+        lpAnalytics: {},
+        automationLogs: [],
+        brandIdentity: clientBackupReset.brandIdentity || existingRawReset.brandIdentity || null,
+        agendaEvents: [],
+        agendaSchedules: [],
+        agendaBlocks: [],
+        agendaBookings: [],
+        agendaFormFields: [],
+        agendaFormResponses: [],
+        agendaWaitlist: [],
+        agendaCustomItems: [],
+        agendaGoals: [],
+        skipStarterSeeds: true,
+        systemResetZero: true,
+        resetAt: nowResetIso,
+        ultimoBackup: nowResetIso,
+        revision: (Number(existingRawReset.revision) || 0) + 1,
+        versao: "3.5-ZeroReset"
+      };
+
+      // Garante cabeçalhos limpos nas abas padrão e depois limpa 100% das linhas de dados (linha 2 até maxRows) em todas as abas
+      syncDataToGoogleSheets(spreadsheet, cleanZeroDb);
+      var allResetSheets = spreadsheet.getSheets();
+      for (var rsi = 0; rsi < allResetSheets.length; rsi++) {
+        var rSheet = allResetSheets[rsi];
+        unhideSheetRowsAndFilters(rSheet);
+        var rMaxRows = rSheet.getMaxRows();
+        var rMaxCols = Math.max(rSheet.getMaxColumns(), rSheet.getLastColumn(), 1);
+        if (rMaxRows > 1) {
+          rSheet.getRange(2, 1, rMaxRows - 1, rMaxCols).clearContent();
+        }
+      }
+
+      invalidateDatabaseCache();
+      try { CacheService.getScriptCache().remove(LP_INDEX_CACHE_KEY); } catch (eIdxClr) {}
+      var serializedZeroDb = writeDatabaseRootObject(folder, cleanZeroDb);
+      putToChunkedCache(serializedZeroDb, CACHE_TTL_SECONDS);
+
+      return jsonResponse({
+        status: "success",
+        checkpointFileName: checkpointFileNameReset,
+        spreadsheetBackupName: ssBackupName,
+        spreadsheetName: spreadsheet.getName(),
+        spreadsheetUrl: spreadsheet.getUrl(),
+        spreadsheetId: spreadsheet.getId(),
+        revision: cleanZeroDb.revision,
+        data: cleanZeroDb,
+        message: "Checkpoint gerado (" + checkpointFileNameReset + ") e planilha zerada com sucesso!"
+      });
+    }
+
     if (action === "create_checkpoint") {
       var timestamp = formatDate(new Date());
       var checkpointName = "Checkpoint-" + timestamp + ".json";
@@ -739,11 +869,27 @@ function doPost(e) {
       }
       var srcContent = srcFiles.next().getBlob().getDataAsString("UTF-8");
       var parsedContent = JSON.parse(srcContent);
+      parsedContent.skipStarterSeeds = false;
+      delete parsedContent.systemResetZero;
+      parsedContent.ultimoBackup = new Date().toISOString();
+      parsedContent.revision = (Number(parsedContent.revision) || 0) + 1;
+
+      invalidateDatabaseCache();
       var serializedRestored = writeDatabaseRootObject(folder, parsedContent);
       syncDataToGoogleSheets(spreadsheet, parsedContent);
+      if (Array.isArray(parsedContent.landingPages)) {
+        invalidateLpCache(parsedContent.landingPages);
+        pruneLpFolderToIds(folder, parsedContent.landingPages);
+        for (var rli = 0; rli < parsedContent.landingPages.length; rli++) {
+          var rLp = parsedContent.landingPages[rli];
+          if (rLp && rLp.id) {
+            writeLpFileToDrive(folder, rLp, true);
+          }
+        }
+      }
       putToChunkedCache(serializedRestored, CACHE_TTL_SECONDS);
 
-      return jsonResponse({ status: "success", content: parsedContent, message: "Restaurado com sucesso!" });
+      return jsonResponse({ status: "success", content: parsedContent, message: "Checkpoint restaurado com sucesso!" });
     }
 
     // =========================================================================
@@ -757,54 +903,54 @@ function doPost(e) {
       var leadIdSet = {};
       targetLeadIds.forEach(function(id) { if (id) leadIdSet[id] = true; });
 
+      var matchesLeadRow = function(rId, rEmail, rPhone) {
+        var cleanEmail = String(rEmail || "").trim().toLowerCase();
+        var cleanPhone = String(rPhone || "").replace(/[^0-9]/g, "");
+        return Boolean(
+          (rId && leadIdSet[String(rId)]) ||
+          (leadEmail && cleanEmail === leadEmail) ||
+          (leadPhone && leadPhone.length >= 8 && cleanPhone === leadPhone)
+        );
+      };
+
       var mainLeads = spreadsheet.getSheetByName("Leads");
       if (mainLeads) {
+        unhideSheetRowsAndFilters(mainLeads);
         var mRows = mainLeads.getDataRange().getValues();
         var filteredMain = [];
         for (var mi = 1; mi < mRows.length; mi++) {
-          var rId = String(mRows[mi][0] || "");
-          var rEmail = String(mRows[mi][3] || "").trim().toLowerCase();
-          var rPhone = String(mRows[mi][4] || "").replace(/[^0-9]/g, "");
-          var match = Boolean(
-            (rId && leadIdSet[rId]) ||
-            (leadEmail && rEmail === leadEmail) ||
-            (leadPhone && leadPhone.length >= 8 && rPhone === leadPhone)
-          );
-          if (!match) filteredMain.push(mRows[mi]);
+          if (!matchesLeadRow(mRows[mi][0], mRows[mi][3], mRows[mi][4])) {
+            filteredMain.push(mRows[mi]);
+          }
         }
         writeRowsToSheet(mainLeads, filteredMain);
       }
 
       var llSheet = spreadsheet.getSheetByName("Leads_LandingPages");
       if (llSheet) {
+        unhideSheetRowsAndFilters(llSheet);
         var llRows = llSheet.getDataRange().getValues();
         var filteredLl = [];
         for (var lli = 1; lli < llRows.length; lli++) {
-          var lId = String(llRows[lli][1] || "");
-          var lEmail = String(llRows[lli][6] || "").trim().toLowerCase();
-          var lPhone = String(llRows[lli][5] || "").replace(/[^0-9]/g, "");
-          var lMatch = Boolean(
-            (lId && leadIdSet[lId]) ||
-            (leadEmail && lEmail === leadEmail) ||
-            (leadPhone && leadPhone.length >= 8 && lPhone === leadPhone)
-          );
-          if (!lMatch) filteredLl.push(llRows[lli]);
+          if (!matchesLeadRow(llRows[lli][1], llRows[lli][6], llRows[lli][5])) {
+            filteredLl.push(llRows[lli]);
+          }
         }
         writeRowsToSheet(llSheet, filteredLl);
       }
 
       var dbRootL = readDatabaseRootRaw(folder);
-      if (dbRootL && Array.isArray(dbRootL.leads)) {
-        dbRootL.leads = dbRootL.leads.filter(function(l) {
-          if (!l) return false;
-          var lId = String(l.id || "");
-          var lEm = String(l.email || "").trim().toLowerCase();
-          var lPh = String(l.whatsapp || "").replace(/[^0-9]/g, "");
-          if (lId && leadIdSet[lId]) return false;
-          if (leadEmail && lEm === leadEmail) return false;
-          if (leadPhone && leadPhone.length >= 8 && lPh === leadPhone) return false;
-          return true;
-        });
+      if (dbRootL) {
+        if (Array.isArray(dbRootL.leads)) {
+          dbRootL.leads = dbRootL.leads.filter(function(l) {
+            return l && !matchesLeadRow(l.id, l.email, l.whatsapp);
+          });
+        }
+        if (Array.isArray(dbRootL.leads_landing_pages)) {
+          dbRootL.leads_landing_pages = dbRootL.leads_landing_pages.filter(function(l) {
+            return l && !matchesLeadRow(l.id || l["ID Lead"], l.email || l["E-mail"], l.whatsapp || l["WhatsApp"]);
+          });
+        }
         dbRootL.revision = (Number(dbRootL.revision) || 0) + 1;
         putToChunkedCache(writeDatabaseRootObject(folder, dbRootL), CACHE_TTL_SECONDS);
       } else {
@@ -824,10 +970,12 @@ function doPost(e) {
       var targetTitle = String(payload.landingPageTitle || payload.pageTitle || "").trim();
       var targetSlug = String(payload.slug || "").trim();
       var idSet = {};
+      var matchedDeletedLps = [];
       targetIds.forEach(function(id) { if (id) idSet[id] = true; });
 
       var lpSheetDel = spreadsheet.getSheetByName("Landing_Pages");
       if (lpSheetDel) {
+        unhideSheetRowsAndFilters(lpSheetDel);
         var lpData = lpSheetDel.getDataRange().getValues();
         var filteredLps = [];
         for (var i = 1; i < lpData.length; i++) {
@@ -836,13 +984,24 @@ function doPost(e) {
           var rowSlug = String(lpData[i][2] || "");
           var shouldDelete = Boolean(
             (rowId && idSet[rowId]) ||
+            (rowSlug && idSet[rowSlug]) ||
             (targetTitle && rowTitle.toLowerCase() === targetTitle.toLowerCase()) ||
             (targetSlug && rowSlug.toLowerCase() === targetSlug.toLowerCase())
           );
-          if (!shouldDelete) filteredLps.push(lpData[i]);
+          if (shouldDelete) {
+            if (rowId) {
+              idSet[rowId] = true;
+              trashLpFileInDrive(folder, rowId);
+            }
+            matchedDeletedLps.push({ id: rowId, slug: rowSlug, title: rowTitle });
+          } else {
+            filteredLps.push(lpData[i]);
+          }
         }
         writeRowsToSheet(lpSheetDel, filteredLps);
       }
+
+      targetIds.forEach(function(id) { if (id) trashLpFileInDrive(folder, id); });
 
       var updatedLpList = [];
       var dbLpDel = readDatabaseRootRaw(folder);
@@ -853,23 +1012,51 @@ function doPost(e) {
             var pId = String(p.id || "");
             var pSlug = String(p.slug || "");
             var pTitle = String(p.title || p.name || "");
-            if (pId && idSet[pId]) return false;
-            if (targetSlug && pSlug.toLowerCase() === targetSlug.toLowerCase()) return false;
-            if (targetTitle && pTitle.toLowerCase() === targetTitle.toLowerCase()) return false;
+            var matchDb = Boolean(
+              (pId && idSet[pId]) ||
+              (pSlug && idSet[pSlug]) ||
+              (targetSlug && pSlug.toLowerCase() === targetSlug.toLowerCase()) ||
+              (targetTitle && pTitle.toLowerCase() === targetTitle.toLowerCase())
+            );
+            if (matchDb) {
+              if (pId) trashLpFileInDrive(folder, pId);
+              matchedDeletedLps.push(p);
+              return false;
+            }
             return true;
           });
           updatedLpList = dbLpDel.landingPages;
+        }
+        if (dbLpDel.activePreviewPage) {
+          var ap = dbLpDel.activePreviewPage;
+          if (
+            (ap.id && idSet[String(ap.id)]) ||
+            (ap.slug && (idSet[String(ap.slug)] || (targetSlug && String(ap.slug).toLowerCase() === targetSlug.toLowerCase())))
+          ) {
+            dbLpDel.activePreviewPage = null;
+          }
+        }
+        if (dbLpDel.lpAnalytics && dbLpDel.lpAnalytics.configsById) {
+          targetIds.forEach(function(id) {
+            if (id) delete dbLpDel.lpAnalytics.configsById[id];
+          });
+          matchedDeletedLps.forEach(function(mp) {
+            if (mp && mp.id) delete dbLpDel.lpAnalytics.configsById[mp.id];
+            if (mp && mp.slug) delete dbLpDel.lpAnalytics.configsById[mp.slug];
+          });
         }
         if (!Array.isArray(dbLpDel.deletedLpIds)) dbLpDel.deletedLpIds = [];
         targetIds.forEach(function(id) {
           if (id && dbLpDel.deletedLpIds.indexOf(id) === -1) dbLpDel.deletedLpIds.push(id);
         });
+        rebuildLpIndexFromList(folder, updatedLpList);
         dbLpDel.revision = (Number(dbLpDel.revision) || 0) + 1;
         putToChunkedCache(writeDatabaseRootObject(folder, dbLpDel), CACHE_TTL_SECONDS);
       } else {
         invalidateDatabaseCache();
       }
       invalidateLpCache(targetIds);
+      invalidateLpCache(matchedDeletedLps);
       if (targetSlug) invalidateLpCache(targetSlug);
 
       return jsonResponse({
@@ -949,14 +1136,18 @@ function doPost(e) {
 
     if (action === "DELETE_TASK") {
       var taskId = String(payload.taskId || payload.id || "").trim();
-      var taskSheet = spreadsheet.getSheetByName("Tarefas_" + new Date().getFullYear());
-      if (taskSheet && taskId) {
-        var tkRows = taskSheet.getDataRange().getValues();
-        var keptTk = [];
-        for (var tki = 1; tki < tkRows.length; tki++) {
-          if (String(tkRows[tki][0] || "") !== taskId) keptTk.push(tkRows[tki]);
+      if (taskId) {
+        var allTaskSheets = spreadsheet.getSheets();
+        for (var tsi = 0; tsi < allTaskSheets.length; tsi++) {
+          var taskSheet = allTaskSheets[tsi];
+          if (String(taskSheet.getName() || "").indexOf("Tarefas_") !== 0) continue;
+          var tkRows = taskSheet.getDataRange().getValues();
+          var keptTk = [];
+          for (var tki = 1; tki < tkRows.length; tki++) {
+            if (String(tkRows[tki][0] || "") !== taskId) keptTk.push(tkRows[tki]);
+          }
+          writeRowsToSheet(taskSheet, keptTk);
         }
-        writeRowsToSheet(taskSheet, keptTk);
       }
       var dbTask = readDatabaseRootRaw(folder);
       if (dbTask && Array.isArray(dbTask.tasks)) {
@@ -1055,7 +1246,7 @@ function doPost(e) {
     putToChunkedCache(serializedSaved, CACHE_TTL_SECONDS);
     if (Array.isArray(mergedData.landingPages)) {
       invalidateLpCache(mergedData.landingPages);
-      rebuildLpIndexFromList(folder, mergedData.landingPages);
+      pruneLpFolderToIds(folder, mergedData.landingPages);
       for (var lpci = 0; lpci < mergedData.landingPages.length; lpci++) {
         var curSaveLp = mergedData.landingPages[lpci];
         if (curSaveLp && curSaveLp.id) {
@@ -1433,6 +1624,110 @@ function mergeSingleLandingPageCandidate(sheetLp, dbLp) {
   return normalizeLandingPageModel(merged);
 }
 
+function rowHasAnyContent(row) {
+  if (!row || !row.length) return false;
+  for (var i = 0; i < row.length; i++) {
+    if (String(row[i] !== null && row[i] !== undefined ? row[i] : "").trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseLandingPagesFromValues(sValues) {
+  var results = [];
+  if (!sValues || sValues.length < 2) return results;
+  function normH(val) {
+    return String(val || "").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").trim();
+  }
+  var headersNorm = (sValues[0] || []).map(normH);
+
+  var colId = indexOfAnyHeader(headersNorm, ["id", "id lp", "id landing page"]);
+  var colTitle = indexOfAnyHeader(headersNorm, ["nome / titulo", "nome/titulo", "titulo", "nome", "landing page"]);
+  if (colTitle === -1) colTitle = 1;
+  var colSlug = indexOfAnyHeader(headersNorm, ["slug", "caminho", "url amigavel"]);
+  if (colSlug === -1) colSlug = 2;
+  var colStatus = indexOfAnyHeader(headersNorm, ["status", "estado"]);
+  if (colStatus === -1) colStatus = 3;
+  var colVisits = indexOfAnyHeader(headersNorm, ["visitas", "views", "acessos"]);
+  if (colVisits === -1) colVisits = 4;
+  var colLeads = indexOfAnyHeader(headersNorm, ["leads capturados", "leads", "conversoes"]);
+  if (colLeads === -1) colLeads = 5;
+  var colConv = indexOfAnyHeader(headersNorm, ["taxa conv (%)", "conversao %", "conversao"]);
+  if (colConv === -1) colConv = 6;
+  var colType = indexOfAnyHeader(headersNorm, ["tipo", "modelo"]);
+  var colNiche = indexOfAnyHeader(headersNorm, ["nicho / oferta", "nicho", "oferta", "segmento"]);
+  var colHeroModel = indexOfAnyHeader(headersNorm, ["modelo hero", "hero model"]);
+  var colTheme = indexOfAnyHeader(headersNorm, ["tema", "theme"]);
+  var colAccent = indexOfAnyHeader(headersNorm, ["cor destaque", "cor"]);
+  var colSurveyId = indexOfAnyHeader(headersNorm, ["survey id", "id pesquisa", "pesquisa"]);
+  var colExternalUrl = indexOfAnyHeader(headersNorm, ["url externa", "link externo"]);
+  var colCreated = indexOfAnyHeader(headersNorm, ["data criacao", "criado em", "data"]);
+  var colUpdated = indexOfAnyHeader(headersNorm, ["ultima atualizacao", "atualizado em"]);
+  var colJson1 = indexOfAnyHeader(headersNorm, ["config json", "json", "config"]);
+  var colJson2 = indexOfAnyHeader(headersNorm, ["config json (cont.)", "json 2"]);
+  var colJson3 = indexOfAnyHeader(headersNorm, ["config json (cont. 2)", "json 3"]);
+
+  for (var rIdx = 1; rIdx < sValues.length; rIdx++) {
+    var row = sValues[rIdx];
+    if (!rowHasAnyContent(row)) continue;
+
+    var jsonStr = "";
+    if (colJson1 !== -1 && row[colJson1]) jsonStr += String(row[colJson1]);
+    if (colJson2 !== -1 && row[colJson2]) jsonStr += String(row[colJson2]);
+    if (colJson3 !== -1 && row[colJson3]) jsonStr += String(row[colJson3]);
+
+    var parsedJson = {};
+    if (jsonStr && jsonStr.trim().charAt(0) === "{") {
+      try { parsedJson = JSON.parse(jsonStr); } catch (eJson) {}
+    }
+
+    var pId = String((colId !== -1 ? row[colId] : row[0]) || parsedJson.id || ("lp_sheet_" + rIdx)).trim();
+    var pTitle = String((colTitle !== -1 ? row[colTitle] : "") || parsedJson.title || parsedJson.name || "Landing Page").trim();
+    var pSlug = String((colSlug !== -1 ? row[colSlug] : "") || parsedJson.slug || normalizeLookupSlug(pTitle)).trim();
+    var pStatus = String((colStatus !== -1 ? row[colStatus] : row[3]) || parsedJson.status || "Ativa").trim();
+    var pVisits = Number((colVisits !== -1 ? row[colVisits] : row[4]) || parsedJson.visits || 0);
+    var pLeads = Number((colLeads !== -1 ? row[colLeads] : row[5]) || parsedJson.leads || 0);
+    var pConv = Number(String((colConv !== -1 ? row[colConv] : row[6]) || "0").replace("%", "")) || (pVisits > 0 ? Math.round((pLeads / pVisits) * 100) : 0);
+    var pHeroModel = String((colHeroModel !== -1 ? row[colHeroModel] : "") || parsedJson.heroModel || (parsedJson.hero && parsedJson.hero.model) || "").trim();
+    var pTheme = String((colTheme !== -1 ? row[colTheme] : "") || parsedJson.theme || "").trim();
+    var pAccent = String((colAccent !== -1 ? row[colAccent] : "") || parsedJson.accentColor || "").trim();
+    var pSurveyId = String((colSurveyId !== -1 ? row[colSurveyId] : "") || parsedJson.surveyId || "").trim();
+    var pExtUrl = String((colExternalUrl !== -1 ? row[colExternalUrl] : "") || parsedJson.externalUrl || "").trim();
+    var pCreated = (colCreated !== -1 && row[colCreated]) ? String(row[colCreated]) : (parsedJson.createdAt || parsedJson.created_at || "");
+    var pUpdated = (colUpdated !== -1 && row[colUpdated]) ? String(row[colUpdated]) : (parsedJson.updatedAt || parsedJson.updated_at || "");
+
+    var lpObj = Object.assign({}, parsedJson, {
+      id: pId,
+      title: pTitle,
+      name: pTitle,
+      slug: pSlug,
+      status: pStatus,
+      visits: pVisits,
+      viewsCount: pVisits,
+      leads: pLeads,
+      leads_count: pLeads,
+      conv: pConv,
+      type: (colType !== -1 && row[colType]) ? String(row[colType]) : (parsedJson.type || "COMET CRO"),
+      niche: (colNiche !== -1 && row[colNiche]) ? String(row[colNiche]) : (parsedJson.niche || parsedJson.sector || "Geral")
+    });
+
+    if (pHeroModel) {
+      lpObj.heroModel = pHeroModel;
+      lpObj.hero = Object.assign({}, lpObj.hero || {}, { model: pHeroModel });
+    }
+    if (pTheme) lpObj.theme = pTheme;
+    if (pAccent) lpObj.accentColor = pAccent;
+    if (pSurveyId) lpObj.surveyId = pSurveyId;
+    if (pExtUrl) lpObj.externalUrl = pExtUrl;
+    if (pCreated) { lpObj.createdAt = pCreated; lpObj.created_at = pCreated; }
+    if (pUpdated) { lpObj.updatedAt = pUpdated; lpObj.updated_at = pUpdated; }
+
+    results.push(normalizeLandingPageModel(lpObj));
+  }
+  return results;
+}
+
 function readLandingPagesFromSheet(ss) {
   var results = [];
   if (!ss) return results;
@@ -1447,86 +1742,11 @@ function readLandingPagesFromSheet(ss) {
     if (sNameNorm.indexOf("lead") !== -1) continue; // NUNCA ler Leads_LandingPages como LPs!
     if (sNameNorm.indexOf("landing") === -1 && sNameNorm.indexOf("pagina") === -1 && sNameNorm !== "lps") continue;
 
+    unhideSheetRowsAndFilters(curSheet);
     var sValues = curSheet.getDataRange().getValues();
-    if (!sValues || sValues.length < 2) continue;
-    var headersNorm = (sValues[0] || []).map(normH);
-
-    var colId = headersNorm.indexOf("id");
-    var colTitle = headersNorm.indexOf("nome / titulo") !== -1 ? headersNorm.indexOf("nome / titulo") : (headersNorm.indexOf("titulo") !== -1 ? headersNorm.indexOf("titulo") : 1);
-    var colSlug = headersNorm.indexOf("slug") !== -1 ? headersNorm.indexOf("slug") : 2;
-    var colStatus = headersNorm.indexOf("status") !== -1 ? headersNorm.indexOf("status") : 3;
-    var colVisits = headersNorm.indexOf("visitas") !== -1 ? headersNorm.indexOf("visitas") : 4;
-    var colLeads = headersNorm.indexOf("leads capturados") !== -1 ? headersNorm.indexOf("leads capturados") : 5;
-    var colConv = headersNorm.indexOf("taxa conv (%)") !== -1 ? headersNorm.indexOf("taxa conv (%)") : 6;
-    var colType = headersNorm.indexOf("tipo");
-    var colNiche = headersNorm.indexOf("nicho / oferta");
-    var colHeroModel = headersNorm.indexOf("modelo hero");
-    var colTheme = headersNorm.indexOf("tema");
-    var colAccent = headersNorm.indexOf("cor destaque");
-    var colSurveyId = headersNorm.indexOf("survey id");
-    var colExternalUrl = headersNorm.indexOf("url externa");
-    var colCreated = headersNorm.indexOf("data criacao");
-    var colUpdated = headersNorm.indexOf("ultima atualizacao");
-    var colJson1 = headersNorm.indexOf("config json");
-    var colJson2 = headersNorm.indexOf("config json (cont.)");
-    var colJson3 = headersNorm.indexOf("config json (cont. 2)");
-
-    for (var rIdx = 1; rIdx < sValues.length; rIdx++) {
-      var row = sValues[rIdx];
-      if (!row || (!row[0] && !row[colTitle])) continue;
-
-      var jsonStr = "";
-      if (colJson1 !== -1 && row[colJson1]) jsonStr += String(row[colJson1]);
-      if (colJson2 !== -1 && row[colJson2]) jsonStr += String(row[colJson2]);
-      if (colJson3 !== -1 && row[colJson3]) jsonStr += String(row[colJson3]);
-
-      var parsedJson = {};
-      if (jsonStr && jsonStr.trim().charAt(0) === "{") {
-        try { parsedJson = JSON.parse(jsonStr); } catch (eJson) {}
-      }
-
-      var pId = String((colId !== -1 ? row[colId] : row[0]) || parsedJson.id || ("lp_sheet_" + rIdx));
-      var pTitle = String((colTitle !== -1 ? row[colTitle] : "") || parsedJson.title || parsedJson.name || "Landing Page");
-      var pSlug = String((colSlug !== -1 ? row[colSlug] : "") || parsedJson.slug || normalizeLookupSlug(pTitle));
-      var pStatus = String((colStatus !== -1 ? row[colStatus] : row[3]) || parsedJson.status || "Ativa");
-      var pVisits = Number((colVisits !== -1 ? row[colVisits] : row[4]) || parsedJson.visits || 0);
-      var pLeads = Number((colLeads !== -1 ? row[colLeads] : row[5]) || parsedJson.leads || 0);
-      var pConv = Number(String((colConv !== -1 ? row[colConv] : row[6]) || "0").replace("%", "")) || (pVisits > 0 ? Math.round((pLeads / pVisits) * 100) : 0);
-      var pHeroModel = String((colHeroModel !== -1 ? row[colHeroModel] : "") || parsedJson.heroModel || (parsedJson.hero && parsedJson.hero.model) || "").trim();
-      var pTheme = String((colTheme !== -1 ? row[colTheme] : "") || parsedJson.theme || "").trim();
-      var pAccent = String((colAccent !== -1 ? row[colAccent] : "") || parsedJson.accentColor || "").trim();
-      var pSurveyId = String((colSurveyId !== -1 ? row[colSurveyId] : "") || parsedJson.surveyId || "").trim();
-      var pExtUrl = String((colExternalUrl !== -1 ? row[colExternalUrl] : "") || parsedJson.externalUrl || "").trim();
-      var pCreated = (colCreated !== -1 && row[colCreated]) ? String(row[colCreated]) : (parsedJson.createdAt || parsedJson.created_at || "");
-      var pUpdated = (colUpdated !== -1 && row[colUpdated]) ? String(row[colUpdated]) : (parsedJson.updatedAt || parsedJson.updated_at || "");
-
-      var lpObj = Object.assign({}, parsedJson, {
-        id: pId,
-        title: pTitle,
-        name: pTitle,
-        slug: pSlug,
-        status: pStatus,
-        visits: pVisits,
-        viewsCount: pVisits,
-        leads: pLeads,
-        leads_count: pLeads,
-        conv: pConv,
-        type: (colType !== -1 && row[colType]) ? String(row[colType]) : (parsedJson.type || "COMET CRO"),
-        niche: (colNiche !== -1 && row[colNiche]) ? String(row[colNiche]) : (parsedJson.niche || parsedJson.sector || "Geral")
-      });
-
-      if (pHeroModel) {
-        lpObj.heroModel = pHeroModel;
-        lpObj.hero = Object.assign({}, lpObj.hero || {}, { model: pHeroModel });
-      }
-      if (pTheme) lpObj.theme = pTheme;
-      if (pAccent) lpObj.accentColor = pAccent;
-      if (pSurveyId) lpObj.surveyId = pSurveyId;
-      if (pExtUrl) lpObj.externalUrl = pExtUrl;
-      if (pCreated) { lpObj.createdAt = pCreated; lpObj.created_at = pCreated; }
-      if (pUpdated) { lpObj.updatedAt = pUpdated; lpObj.updated_at = pUpdated; }
-
-      results.push(normalizeLandingPageModel(lpObj));
+    var parsedList = parseLandingPagesFromValues(sValues);
+    for (var i = 0; i < parsedList.length; i++) {
+      results.push(parsedList[i]);
     }
   }
   return results;
@@ -1607,14 +1827,160 @@ function handleRecordLpVisit(folder, targetId, targetTitle, existingSpreadsheet)
   return { visits: lpVisits, conv: lpConv };
 }
 
-function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
+function parseFlexibleSheetDate(val) {
+  if (!val) return new Date().toISOString();
+  if (typeof val === "object" && typeof val.toISOString === "function") {
+    return val.toISOString();
+  }
+  var s = String(val).trim();
+  if (!s) return new Date().toISOString();
+  var brMatch = s.match(/^(\\d{1,2})[-/](\\d{1,2})[-/](\\d{4})(?:[-T\\s]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?/);
+  if (brMatch) {
+    var dNum = Number(brMatch[1]);
+    var mNum = Number(brMatch[2]);
+    var yNum = Number(brMatch[3]);
+    var hh = Number(brMatch[4] || 12);
+    var mm = Number(brMatch[5] || 0);
+    var ss = Number(brMatch[6] || 0);
+    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+      return new Date(yNum, mNum - 1, dNum, hh, mm, ss).toISOString();
+    }
+  }
+  return s;
+}
+
+function indexOfAnyHeader(headersNorm, candidates) {
+  for (var i = 0; i < candidates.length; i++) {
+    var idx = headersNorm.indexOf(candidates[i]);
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+function mergeSpreadsheetRecoveryIntoDb(ss, forcedData, options) {
+  options = options || {};
+  var authoritative = options.authoritative === true;
+  var folder = options.folder || null;
+
+  if (!forcedData || typeof forcedData !== "object") forcedData = {};
   if (!Array.isArray(forcedData.leads)) forcedData.leads = [];
+  if (!Array.isArray(forcedData.leads_landing_pages)) forcedData.leads_landing_pages = [];
   if (!Array.isArray(forcedData.landingPages)) forcedData.landingPages = [];
   if (!Array.isArray(forcedData.products)) forcedData.products = [];
 
-  var allSheets = ss.getSheets();
+  // 1. Revela todas as abas ocultas, remove filtros travados e reexibe todas as linhas/colunas ocultas no Google Sheets!
+  unhideAllSheets(ss);
+
   function normH(val) {
-    return String(val || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    return String(val || "").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").trim();
+  }
+
+  var previousLps = forcedData.landingPages.slice();
+  var prevLpById = {};
+  var prevLpBySlug = {};
+  previousLps.forEach(function(p) {
+    if (!p) return;
+    if (p.id) prevLpById[String(p.id)] = p;
+    if (p.slug) prevLpBySlug[String(p.slug).toLowerCase()] = p;
+  });
+
+  var prevLeadById = {};
+  forcedData.leads.concat(forcedData.leads_landing_pages || []).forEach(function(l) {
+    if (l && l.id) prevLeadById[String(l.id)] = l;
+  });
+
+  var prevSurveyById = {};
+  (Array.isArray(forcedData.surveys) ? forcedData.surveys : []).forEach(function(sv) {
+    if (sv && sv.id) prevSurveyById[String(sv.id)] = sv;
+  });
+
+  var prevAgEventById = {};
+  (Array.isArray(forcedData.agendaEvents) ? forcedData.agendaEvents : []).forEach(function(ev) {
+    if (ev && ev.id_evento) prevAgEventById[String(ev.id_evento)] = ev;
+  });
+
+  var prevAgBookingById = {};
+  (Array.isArray(forcedData.agendaBookings) ? forcedData.agendaBookings : []).forEach(function(bk) {
+    if (bk && bk.id_agendamento) prevAgBookingById[String(bk.id_agendamento)] = bk;
+  });
+
+  if (authoritative) {
+    forcedData.deletedLpIds = [];
+  }
+
+  var allSheets = ss.getSheets();
+  var hasLpTab = false;
+  var hasAnyLeadsTab = false;
+  var hasUsersTab = false;
+  var hasProductsTab = false;
+  var hasSurveysTab = false;
+  var hasTasksTab = false;
+  var hasInvTab = false;
+  var hasResponsesTab = false;
+  var hasPlaybooksTab = false;
+  var hasHistTab = false;
+  var hasAgEventsTab = false;
+  var hasAgBookingsTab = false;
+  var hasAgWaitTab = false;
+  var hasAgGoalsTab = false;
+  var hasAgSchedulesTab = false;
+  var hasAgFieldsTab = false;
+  var hasAgBlocksTab = false;
+  var hasAgResponsesTab = false;
+  var hasAgCustomItemsTab = false;
+  var hasObjectionsTab = false;
+  var hasAutomationsTab = false;
+
+  var sheetLpsRecovered = [];
+  var recoveredLeadsMap = {};
+  var recoveredLeadsList = [];
+  var recoveredUsers = [];
+  var recoveredProducts = [];
+  var recoveredSurveys = [];
+  var recoveredTasks = [];
+  var recoveredInvestments = [];
+  var recoveredResponses = [];
+  var recoveredPlaybooks = [];
+  var recoveredHist = [];
+  var recoveredAgEvents = [];
+  var recoveredAgBookings = [];
+  var recoveredAgWait = [];
+  var recoveredAgGoals = [];
+  var recoveredAgSchedules = [];
+  var recoveredAgFields = [];
+  var recoveredAgBlocks = [];
+  var recoveredAgResponses = [];
+  var recoveredAgCustomItems = [];
+  var recoveredObjections = [];
+  var recoveredAutomations = [];
+
+  function pushOrMergeRecoveredLead(leadObj) {
+    if (!leadObj || !leadObj.id) return;
+    var lid = String(leadObj.id);
+    if (recoveredLeadsMap[lid]) {
+      var cur = recoveredLeadsMap[lid];
+      recoveredLeadsMap[lid] = Object.assign({}, cur, leadObj, {
+        name: (leadObj.name && leadObj.name !== "Lead Planilha") ? leadObj.name : cur.name,
+        email: leadObj.email || cur.email || "",
+        whatsapp: leadObj.whatsapp || cur.whatsapp || "",
+        company: leadObj.company || cur.company || "",
+        landingPage: leadObj.landingPage || cur.landingPage || "",
+        landingPageId: leadObj.landingPageId || cur.landingPageId || "",
+        quizAnswers: (leadObj.quizAnswers && Object.keys(leadObj.quizAnswers).length > 0) ? leadObj.quizAnswers : (cur.quizAnswers || {}),
+        utms: (leadObj.utms && Object.keys(leadObj.utms).length > 0) ? leadObj.utms : (cur.utms || {})
+      });
+      for (var ri = 0; ri < recoveredLeadsList.length; ri++) {
+        if (recoveredLeadsList[ri] && String(recoveredLeadsList[ri].id) === lid) {
+          recoveredLeadsList[ri] = recoveredLeadsMap[lid];
+          break;
+        }
+      }
+    } else {
+      var prevMeta = prevLeadById[lid] || null;
+      var enriched = prevMeta ? Object.assign({}, prevMeta, leadObj) : leadObj;
+      recoveredLeadsMap[lid] = enriched;
+      recoveredLeadsList.push(enriched);
+    }
   }
 
   for (var sIdx = 0; sIdx < allSheets.length; sIdx++) {
@@ -1622,86 +1988,220 @@ function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
     var sName = curSheet.getName();
     var sNameNorm = normH(sName);
     var sValues = curSheet.getDataRange().getValues();
-    if (!sValues || sValues.length < 2) continue;
-
-    var headerRow = sValues[0] || [];
+    var headerRow = (sValues && sValues.length > 0) ? (sValues[0] || []) : [];
     var headersNorm = headerRow.map(normH);
 
-    // Landing Pages (leitura completa incluindo Modelo Hero, Tema, Cor e Config JSON - ignora abas de Leads!)
+    // Landing Pages (aba principal — leitura direta na mesma passada)
     if (sNameNorm.indexOf("lead") === -1 && (sNameNorm.indexOf("landing") !== -1 || sNameNorm.indexOf("pagina") !== -1 || sNameNorm === "lps")) {
-      var sheetLpsRecovered = readLandingPagesFromSheet(ss);
-      for (var sri = 0; sri < sheetLpsRecovered.length; sri++) {
-        var sLp = sheetLpsRecovered[sri];
-        var existingIndex = forcedData.landingPages.findIndex(function(p) {
-          return p && (p.id === sLp.id || (sLp.slug && p.slug === sLp.slug));
-        });
-        if (existingIndex !== -1) {
-          forcedData.landingPages[existingIndex] = mergeSingleLandingPageCandidate(sLp, forcedData.landingPages[existingIndex]);
-        } else {
-          forcedData.landingPages.push(sLp);
-        }
+      hasLpTab = true;
+      var parsedTabLps = parseLandingPagesFromValues(sValues);
+      for (var lpt = 0; lpt < parsedTabLps.length; lpt++) {
+        sheetLpsRecovered.push(parsedTabLps[lpt]);
       }
       continue;
     }
 
-    // Leads
-    var isLeadSheet = (sNameNorm === "leads" || (sNameNorm.indexOf("lead") !== -1 && sNameNorm.indexOf("landing") === -1 && sNameNorm.indexOf("test") === -1));
+    // Aba Leads_LandingPages (leads capturados via LP)
+    if (sNameNorm === "leads_landingpages" || (sNameNorm.indexOf("lead") !== -1 && sNameNorm.indexOf("landing") !== -1)) {
+      hasAnyLeadsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      var cDataLp = indexOfAnyHeader(headersNorm, ["data / hora", "data/hora", "data cadastro", "data"]);
+      if (cDataLp === -1) cDataLp = 0;
+      var cIdLp = indexOfAnyHeader(headersNorm, ["id lead", "id"]);
+      if (cIdLp === -1) cIdLp = 1;
+      var cTitleLp = indexOfAnyHeader(headersNorm, ["landing page (titulo)", "landing page", "pagina"]);
+      if (cTitleLp === -1) cTitleLp = 2;
+      var cLpIdRef = indexOfAnyHeader(headersNorm, ["id landing page", "id lp", "pageid"]);
+      if (cLpIdRef === -1) cLpIdRef = 3;
+      var cNomeLp = indexOfAnyHeader(headersNorm, ["nome", "nome completo", "lead"]);
+      if (cNomeLp === -1) cNomeLp = 4;
+      var cWhatsLp = indexOfAnyHeader(headersNorm, ["whatsapp", "telefone", "celular", "fone"]);
+      if (cWhatsLp === -1) cWhatsLp = 5;
+      var cEmailLp = indexOfAnyHeader(headersNorm, ["e-mail", "email", "mail"]);
+      if (cEmailLp === -1) cEmailLp = 6;
+      var cEmpLp = indexOfAnyHeader(headersNorm, ["empresa", "negocio", "company"]);
+      if (cEmpLp === -1) cEmpLp = 7;
+      var cOrigLp = indexOfAnyHeader(headersNorm, ["origem", "canal", "source"]);
+      if (cOrigLp === -1) cOrigLp = 8;
+      var cUtmSrc = indexOfAnyHeader(headersNorm, ["utm source", "utm_source"]);
+      if (cUtmSrc === -1) cUtmSrc = 9;
+      var cUtmMed = indexOfAnyHeader(headersNorm, ["utm medium", "utm_medium"]);
+      if (cUtmMed === -1) cUtmMed = 10;
+      var cUtmCamp = indexOfAnyHeader(headersNorm, ["utm campaign", "utm_campaign"]);
+      if (cUtmCamp === -1) cUtmCamp = 11;
+      var cQuizLp = indexOfAnyHeader(headersNorm, ["respostas / quiz", "respostas", "quiz"]);
+      if (cQuizLp === -1) cQuizLp = 12;
+
+      for (var lpi = 1; lpi < sValues.length; lpi++) {
+        var lpr = sValues[lpi];
+        if (!rowHasAnyContent(lpr)) continue;
+        var lpLeadId = String(lpr[cIdLp] || ("lead_lp_" + lpi)).trim();
+        var lpLeadName = String(lpr[cNomeLp] || "").trim();
+        var lpPageTitle = String(lpr[cTitleLp] || "Landing Page").trim();
+        var lpPageId = String(lpr[cLpIdRef] || "").trim();
+        var parsedQuiz = {};
+        if (lpr[cQuizLp]) {
+          try { parsedQuiz = JSON.parse(String(lpr[cQuizLp])); } catch (eQ) {}
+        }
+        pushOrMergeRecoveredLead({
+          id: lpLeadId,
+          name: lpLeadName || String(lpr[cEmpLp] || "Lead Planilha").trim(),
+          company: String(lpr[cEmpLp] || (lpLeadName ? lpLeadName + " (LP: " + lpPageTitle + ")" : "Empresa")).trim(),
+          email: String(lpr[cEmailLp] || "").trim(),
+          whatsapp: String(lpr[cWhatsLp] || "").trim(),
+          value: 0,
+          stage: "Leads",
+          owner: "Inbound LP",
+          pipelineId: "prospection",
+          temperature: "Quente",
+          source: String(lpr[cOrigLp] || ("LP: " + lpPageTitle)).trim(),
+          landingPage: lpPageTitle,
+          landingPageId: lpPageId,
+          pageId: lpPageId,
+          pageTitle: lpPageTitle,
+          score: 85,
+          tags: ["inbound", "landing-page"],
+          quizAnswers: parsedQuiz,
+          utms: {
+            utm_source: String(lpr[cUtmSrc] || "").trim(),
+            utm_medium: String(lpr[cUtmMed] || "").trim(),
+            utm_campaign: String(lpr[cUtmCamp] || "").trim()
+          },
+          createdAt: parseFlexibleSheetDate(lpr[cDataLp]),
+          lastInteraction: "Sincronizado do Sheets [" + sName + "]"
+        });
+      }
+      continue;
+    }
+
+    // Leads (aba principal Leads, leadtest e quaisquer outras abas de leads)
+    var isTestLeadSheet = (sNameNorm === "leadtest" || sNameNorm.indexOf("test") !== -1);
+    var isLeadSheet = (sNameNorm === "leads" || sNameNorm === "leadtest" || (sNameNorm.indexOf("lead") !== -1 && sNameNorm.indexOf("landing") === -1));
     if (isLeadSheet) {
-      var fKeys = {};
-      forcedData.leads.forEach(function(l) { if (l && l.id) fKeys[String(l.id)] = true; });
-      var cId = headersNorm.indexOf("id") !== -1 ? headersNorm.indexOf("id") : 0;
-      var cNome = headersNorm.indexOf("nome") !== -1 ? headersNorm.indexOf("nome") : 1;
-      var cEmpresa = headersNorm.indexOf("empresa") !== -1 ? headersNorm.indexOf("empresa") : 2;
-      var cEmail = headersNorm.indexOf("email") !== -1 ? headersNorm.indexOf("email") : 3;
-      var cWhats = headersNorm.indexOf("whatsapp") !== -1 ? headersNorm.indexOf("whatsapp") : 4;
-      var cValor = headersNorm.indexOf("valor") !== -1 ? headersNorm.indexOf("valor") : 5;
-      var cEtapa = headersNorm.indexOf("fase / etapa") !== -1 ? headersNorm.indexOf("fase / etapa") : 6;
-      var cResp = headersNorm.indexOf("responsavel") !== -1 ? headersNorm.indexOf("responsavel") : 7;
-      var cTemp = headersNorm.indexOf("temperatura") !== -1 ? headersNorm.indexOf("temperatura") : 8;
-      var cOrigem = headersNorm.indexOf("origem") !== -1 ? headersNorm.indexOf("origem") : 9;
-      var cScore = headersNorm.indexOf("score") !== -1 ? headersNorm.indexOf("score") : 10;
-      var cTags = headersNorm.indexOf("tags") !== -1 ? headersNorm.indexOf("tags") : 11;
-      var cData = headersNorm.indexOf("data cadastro") !== -1 ? headersNorm.indexOf("data cadastro") : 12;
+      hasAnyLeadsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+
+      if (isTestLeadSheet) {
+        var cTData = indexOfAnyHeader(headersNorm, ["data / hora", "data/hora", "data"]);
+        if (cTData === -1) cTData = 0;
+        var cTId = indexOfAnyHeader(headersNorm, ["id lead", "id"]);
+        if (cTId === -1) cTId = 1;
+        var cTLpTitle = indexOfAnyHeader(headersNorm, ["landing page (titulo)", "landing page", "pagina"]);
+        if (cTLpTitle === -1) cTLpTitle = 2;
+        var cTLpId = indexOfAnyHeader(headersNorm, ["id landing page", "id lp"]);
+        if (cTLpId === -1) cTLpId = 3;
+        var cTNome = indexOfAnyHeader(headersNorm, ["nome", "nome completo"]);
+        if (cTNome === -1) cTNome = 4;
+        var cTWhats = indexOfAnyHeader(headersNorm, ["whatsapp", "telefone"]);
+        if (cTWhats === -1) cTWhats = 5;
+        var cTEmail = indexOfAnyHeader(headersNorm, ["e-mail", "email"]);
+        if (cTEmail === -1) cTEmail = 6;
+        var cTEmp = indexOfAnyHeader(headersNorm, ["empresa"]);
+        if (cTEmp === -1) cTEmp = 7;
+
+        for (var lti = 1; lti < sValues.length; lti++) {
+          var ltr = sValues[lti];
+          if (!rowHasAnyContent(ltr)) continue;
+          var ltId = String(ltr[cTId] || ("leadtest_" + lti)).trim();
+          var ltName = String(ltr[cTNome] || "").trim();
+          var ltPage = String(ltr[cTLpTitle] || "Landing Page").trim();
+          pushOrMergeRecoveredLead({
+            id: ltId,
+            name: ltName || "Lead Teste",
+            company: String(ltr[cTEmp] || (ltName ? ltName + " (Teste)" : "Teste")).trim(),
+            email: String(ltr[cTEmail] || "").trim(),
+            whatsapp: String(ltr[cTWhats] || "").trim(),
+            value: 0,
+            stage: "Leads",
+            owner: "Inbound Teste",
+            pipelineId: "prospection",
+            temperature: "Frio",
+            classification: "Lead Teste",
+            isTest: true,
+            landingPage: ltPage,
+            landingPageId: String(ltr[cTLpId] || "").trim(),
+            source: "Modo Teste LP",
+            score: 10,
+            tags: ["leadtest", "teste"],
+            createdAt: parseFlexibleSheetDate(ltr[cTData]),
+            lastInteraction: "Lead Teste sincronizado do Sheets [" + sName + "]"
+          });
+        }
+        continue;
+      }
+
+      var cId = indexOfAnyHeader(headersNorm, ["id", "id lead", "lead id"]);
+      if (cId === -1) cId = 0;
+      var cNome = indexOfAnyHeader(headersNorm, ["nome", "nome completo", "lead", "cliente", "name"]);
+      if (cNome === -1) cNome = 1;
+      var cEmpresa = indexOfAnyHeader(headersNorm, ["empresa", "negocio", "company"]);
+      if (cEmpresa === -1) cEmpresa = 2;
+      var cEmail = indexOfAnyHeader(headersNorm, ["email", "e-mail", "mail"]);
+      if (cEmail === -1) cEmail = 3;
+      var cWhats = indexOfAnyHeader(headersNorm, ["whatsapp", "telefone", "celular", "fone", "phone", "contato"]);
+      if (cWhats === -1) cWhats = 4;
+      var cValor = indexOfAnyHeader(headersNorm, ["valor", "valor estimado", "receita", "value", "ticket"]);
+      if (cValor === -1) cValor = 5;
+      var cEtapa = indexOfAnyHeader(headersNorm, ["fase / etapa", "fase/etapa", "etapa", "fase", "estagio", "stage", "status"]);
+      if (cEtapa === -1) cEtapa = 6;
+      var cResp = indexOfAnyHeader(headersNorm, ["responsavel", "vendedor", "sdr", "closer", "owner", "atendente"]);
+      if (cResp === -1) cResp = 7;
+      var cTemp = indexOfAnyHeader(headersNorm, ["temperatura", "temp", "temperature"]);
+      if (cTemp === -1) cTemp = 8;
+      var cOrigem = indexOfAnyHeader(headersNorm, ["origem", "canal", "source", "utm_source"]);
+      if (cOrigem === -1) cOrigem = 9;
+      var cScore = indexOfAnyHeader(headersNorm, ["score", "pontuacao"]);
+      if (cScore === -1) cScore = 10;
+      var cTags = indexOfAnyHeader(headersNorm, ["tags", "etiquetas"]);
+      if (cTags === -1) cTags = 11;
+      var cData = indexOfAnyHeader(headersNorm, ["data cadastro", "data / hora", "data/hora", "data criacao", "data", "created_at", "criado em"]);
+      if (cData === -1) cData = 12;
+      var cUltInt = indexOfAnyHeader(headersNorm, ["ultima interacao", "observacoes", "notas", "lastinteraction"]);
+      if (cUltInt === -1) cUltInt = 13;
+      var cPipeId = indexOfAnyHeader(headersNorm, ["id pipeline", "pipeline", "funil", "pipelineid"]);
+      if (cPipeId === -1) cPipeId = 14;
+      var cMov = indexOfAnyHeader(headersNorm, ["data movimentacao", "data transferencia", "movimentacao", "atualizado em"]);
+      if (cMov === -1) cMov = 15;
 
       for (var fli = 1; fli < sValues.length; fli++) {
         var flr = sValues[fli];
-        if (!flr || (!flr[cId] && !flr[cNome] && !flr[cWhats] && !flr[cEmail])) continue;
-        var fId = String(flr[cId] || ("lead_" + sNameNorm + "_" + fli));
-        if (!fKeys[fId]) {
-          fKeys[fId] = true;
-          var fName = String(flr[cNome] || "").trim();
-          forcedData.leads.push({
-            id: fId,
-            name: fName || "Lead Planilha",
-            company: String(flr[cEmpresa] || (fName ? fName + " (" + sName + ")" : "Empresa")).trim(),
-            email: String(flr[cEmail] || "").trim(),
-            whatsapp: String(flr[cWhats] || "").trim(),
-            value: Number(flr[cValor]) || 0,
-            stage: String(flr[cEtapa] || "Leads").trim(),
-            owner: String(flr[cResp] || "").trim(),
-            temperature: String(flr[cTemp] || "Quente").trim(),
-            source: String(flr[cOrigem] || sName).trim(),
-            score: Number(flr[cScore]) || 85,
-            tags: flr[cTags] ? String(flr[cTags]).split(",").map(function(t){ return t.trim(); }).filter(Boolean) : [sName],
-            createdAt: flr[cData] ? (typeof flr[cData].toISOString === "function" ? flr[cData].toISOString() : String(flr[cData])) : new Date().toISOString(),
-            lastInteraction: "Sincronizado do Sheets [" + sName + "]"
-          });
-        }
+        if (!rowHasAnyContent(flr)) continue;
+        var fId = String(flr[cId] || ("lead_" + sNameNorm + "_" + fli)).trim();
+        var fName = String(flr[cNome] || "").trim();
+        pushOrMergeRecoveredLead({
+          id: fId,
+          name: fName || String(flr[cEmpresa] || "Lead Planilha").trim(),
+          company: String(flr[cEmpresa] || (fName ? fName + " (" + sName + ")" : "Empresa")).trim(),
+          email: String(flr[cEmail] || "").trim(),
+          whatsapp: String(flr[cWhats] || "").trim(),
+          value: Number(String(flr[cValor] || "0").replace(/[^0-9.,-]/g, "").replace(",", ".")) || 0,
+          stage: String(flr[cEtapa] || "Leads").trim(),
+          owner: String(flr[cResp] || "").trim(),
+          temperature: String(flr[cTemp] || "Quente").trim(),
+          source: String(flr[cOrigem] || sName).trim(),
+          score: Number(flr[cScore]) || 85,
+          tags: flr[cTags] ? String(flr[cTags]).split(",").map(function(t){ return t.trim(); }).filter(Boolean) : [sName],
+          createdAt: parseFlexibleSheetDate(flr[cData]),
+          lastInteraction: String(flr[cUltInt] || ("Sincronizado do Sheets [" + sName + "]")).trim(),
+          pipelineId: String(flr[cPipeId] || "prospection").trim() || "prospection",
+          dataMovimentacao: flr[cMov] ? parseFlexibleSheetDate(flr[cMov]) : ""
+        });
       }
       continue;
     }
 
     // Usuarios
     if (sNameNorm === "usuarios") {
-      if (!Array.isArray(forcedData.users)) forcedData.users = [];
+      hasUsersTab = true;
+      if (!sValues || sValues.length < 2) continue;
       var uKeys = {};
-      forcedData.users.forEach(function(u) { if (u && u.email) uKeys[String(u.email).toLowerCase()] = true; });
       for (var ui = 1; ui < sValues.length; ui++) {
         var ur = sValues[ui];
+        if (!rowHasAnyContent(ur)) continue;
         var uEmail = String(ur[2] || "").trim();
         if (!uEmail || uKeys[uEmail.toLowerCase()]) continue;
         uKeys[uEmail.toLowerCase()] = true;
-        forcedData.users.push({
+        recoveredUsers.push({
           id: String(ur[0] || ("user_" + ui)),
           name: String(ur[1] || "Usuário"),
           email: uEmail,
@@ -1716,14 +2216,16 @@ function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
 
     // Produtos
     if (sNameNorm === "produtos") {
+      hasProductsTab = true;
+      if (!sValues || sValues.length < 2) continue;
       var pKeys = {};
-      forcedData.products.forEach(function(p) { if (p && p.id) pKeys[String(p.id)] = true; });
       for (var pi = 1; pi < sValues.length; pi++) {
         var pr = sValues[pi];
+        if (!rowHasAnyContent(pr)) continue;
         var prId = String(pr[0] || ("prod_" + pi));
         if (!pr[1] || pKeys[prId]) continue;
         pKeys[prId] = true;
-        forcedData.products.push({
+        recoveredProducts.push({
           id: prId,
           name: String(pr[1] || ""),
           category: String(pr[2] || "Geral"),
@@ -1739,24 +2241,78 @@ function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
 
     // Diagnosticos_Surveys (preserva perguntas do JSON quando já existentes)
     if (sNameNorm.indexOf("diagnosticos") !== -1 || sNameNorm.indexOf("surveys") !== -1) {
-      if (!Array.isArray(forcedData.surveys)) forcedData.surveys = [];
+      hasSurveysTab = true;
+      if (!sValues || sValues.length < 2) continue;
       var svKeys = {};
-      forcedData.surveys.forEach(function(sv) { if (sv && sv.id) svKeys[String(sv.id)] = true; });
       for (var svi = 1; svi < sValues.length; svi++) {
         var svr = sValues[svi];
-        var svId = String(svr[0] || "");
+        if (!rowHasAnyContent(svr)) continue;
+        var svId = String(svr[0] || ("srv_" + svi)).trim();
         if (!svId || svKeys[svId]) continue;
         svKeys[svId] = true;
-        forcedData.surveys.push({
+        var prevSv = prevSurveyById[svId] || {};
+        recoveredSurveys.push(Object.assign({}, prevSv, {
           id: svId,
-          name: String(svr[1] || "Pesquisa"),
-          type: String(svr[2] || "individual"),
-          purpose: String(svr[3] || "min"),
+          name: String(svr[1] || prevSv.name || "Pesquisa"),
+          type: String(svr[2] || prevSv.type || "individual"),
+          purpose: String(svr[3] || prevSv.purpose || "min"),
           visits: Number(svr[4]) || 0,
           completions: Number(svr[5]) || 0,
-          status: String(svr[6] || "active"),
-          questions: [],
-          createdAt: String(svr[8] || new Date().toISOString())
+          status: String(svr[6] || prevSv.status || "active"),
+          questions: Array.isArray(prevSv.questions) ? prevSv.questions : [],
+          createdAt: String(svr[8] || prevSv.createdAt || new Date().toISOString())
+        }));
+      }
+      continue;
+    }
+
+    // Respostas_Gerais (respostas de pesquisas - 11 colunas padronizadas)
+    if (sNameNorm === "respostas_gerais" || sNameNorm.indexOf("respostas") !== -1) {
+      if (sNameNorm === "agenda_respostas") {
+        hasAgResponsesTab = true;
+        if (!sValues || sValues.length < 2) continue;
+        for (var ari = 1; ari < sValues.length; ari++) {
+          var arr = sValues[ari];
+          if (!rowHasAnyContent(arr)) continue;
+          recoveredAgResponses.push({
+            id_resposta: String(arr[0] || ("agresp_" + ari)),
+            id_agendamento: String(arr[1] || ""),
+            id_campo: String(arr[2] || ""),
+            nome_campo: String(arr[3] || ""),
+            valor_resposta: String(arr[4] || ""),
+            criado_em: String(arr[5] || "")
+          });
+        }
+        continue;
+      }
+      hasResponsesTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var rpi = 1; rpi < sValues.length; rpi++) {
+        var rpr = sValues[rpi];
+        if (!rowHasAnyContent(rpr)) continue;
+        var parsedAns = {};
+        var rawAnsCol = (rpr.length > 10 && rpr[10]) ? rpr[10] : ((typeof rpr[8] === "string" && String(rpr[8]).trim().charAt(0) === "{") ? rpr[8] : "");
+        if (rawAnsCol) {
+          try { parsedAns = JSON.parse(String(rawAnsCol)); } catch (eRa) {}
+        }
+        var col3Str = String(rpr[3] || "").trim();
+        var col2Str = String(rpr[2] || "").trim();
+        var isNewSchema = rpr.length >= 10 || !isNaN(Number(rpr[8]));
+        recoveredResponses.push({
+          id: String(rpr[1] || ("resp_" + rpi)),
+          surveyId: isNewSchema ? col3Str : col2Str,
+          survey_id: isNewSchema ? col3Str : col2Str,
+          surveyName: isNewSchema ? col2Str : col3Str,
+          leadName: String(rpr[4] || ""),
+          leadWhatsApp: String(rpr[5] || ""),
+          leadEmail: String(rpr[6] || ""),
+          leadCompany: isNewSchema ? String(rpr[7] || "") : "",
+          score: isNewSchema ? (Number(rpr[8]) || 0) : 0,
+          temperature: isNewSchema ? String(rpr[9] || "") : "",
+          minScore: isNewSchema ? String(rpr[9] || "") : String(rpr[7] || ""),
+          answers: parsedAns,
+          createdAt: parseFlexibleSheetDate(rpr[0]),
+          completedAt: parseFlexibleSheetDate(rpr[0])
         });
       }
       continue;
@@ -1764,15 +2320,16 @@ function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
 
     // Tarefas
     if (sNameNorm.indexOf("tarefas") === 0) {
-      if (!Array.isArray(forcedData.tasks)) forcedData.tasks = [];
+      hasTasksTab = true;
+      if (!sValues || sValues.length < 2) continue;
       var tKeys = {};
-      forcedData.tasks.forEach(function(t) { if (t && t.id) tKeys[String(t.id)] = true; });
       for (var tki = 1; tki < sValues.length; tki++) {
         var tkr = sValues[tki];
+        if (!rowHasAnyContent(tkr)) continue;
         var tkId = String(tkr[0] || ("task_" + tki));
         if (!tkr[1] || tKeys[tkId]) continue;
         tKeys[tkId] = true;
-        forcedData.tasks.push({
+        recoveredTasks.push({
           id: tkId,
           title: String(tkr[1] || ""),
           lead: String(tkr[2] || ""),
@@ -1788,15 +2345,16 @@ function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
 
     // Investimentos Marketing
     if (sNameNorm.indexOf("investimentos") !== -1) {
-      if (!Array.isArray(forcedData.marketingInvestments)) forcedData.marketingInvestments = [];
+      hasInvTab = true;
+      if (!sValues || sValues.length < 2) continue;
       var iKeys = {};
-      forcedData.marketingInvestments.forEach(function(inv) { if (inv && inv.id) iKeys[String(inv.id)] = true; });
       for (var ii = 1; ii < sValues.length; ii++) {
         var ir = sValues[ii];
+        if (!rowHasAnyContent(ir)) continue;
         var iId = String(ir[0] || ("inv_" + ii));
         if (!ir[1] || iKeys[iId]) continue;
         iKeys[iId] = true;
-        forcedData.marketingInvestments.push({
+        recoveredInvestments.push({
           id: iId,
           channel: String(ir[1] || "Meta Ads"),
           amount: Number(ir[2]) || 0,
@@ -1809,7 +2367,479 @@ function mergeSpreadsheetRecoveryIntoDb(ss, forcedData) {
       }
       continue;
     }
+
+    // Playbooks
+    if (sNameNorm === "playbooks") {
+      hasPlaybooksTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var pbi = 1; pbi < sValues.length; pbi++) {
+        var pbr = sValues[pbi];
+        if (!rowHasAnyContent(pbr)) continue;
+        var pbStages = [];
+        var pbQuestions = [];
+        try { if (pbr[3]) pbStages = JSON.parse(String(pbr[3])); } catch (ePbS) {}
+        try { if (pbr[4]) pbQuestions = JSON.parse(String(pbr[4])); } catch (ePbQ) {}
+        recoveredPlaybooks.push({
+          id: String(pbr[0] || ("pb_" + pbi)),
+          title: String(pbr[1] || "Playbook"),
+          name: String(pbr[1] || "Playbook"),
+          type: String(pbr[2] || "Geral"),
+          stages: Array.isArray(pbStages) ? pbStages : [],
+          questions: Array.isArray(pbQuestions) ? pbQuestions : [],
+          successCriteria: String(pbr[5] || ""),
+          createdAt: String(pbr[6] || ""),
+          updatedAt: String(pbr[7] || "")
+        });
+      }
+      continue;
+    }
+
+    // Historico_Pipeline
+    if (sNameNorm === "historico_pipeline") {
+      hasHistTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var hi = 1; hi < sValues.length; hi++) {
+        var hr = sValues[hi];
+        if (!rowHasAnyContent(hr)) continue;
+        recoveredHist.push({
+          id: String(hr[0] || ("hist_" + hi)),
+          leadId: String(hr[1] || ""),
+          leadName: String(hr[2] || ""),
+          previousPipelineName: String(hr[3] || ""),
+          previousStage: String(hr[4] || ""),
+          newPipelineName: String(hr[5] || ""),
+          newStage: String(hr[6] || ""),
+          previousOwner: String(hr[7] || ""),
+          newOwner: String(hr[8] || ""),
+          movementType: String(hr[9] || ""),
+          user: String(hr[10] || ""),
+          timestamp: String(hr[11] || ""),
+          note: String(hr[12] || "")
+        });
+      }
+      continue;
+    }
+
+    // Agenda_Eventos
+    if (sNameNorm === "agenda_eventos") {
+      hasAgEventsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var aei = 1; aei < sValues.length; aei++) {
+        var aer = sValues[aei];
+        if (!rowHasAnyContent(aer)) continue;
+        var evId = String(aer[0] || ("ev_" + aei)).trim();
+        var prevEv = prevAgEventById[evId] || {};
+        var parsedEvJson = {};
+        if (aer[14]) {
+          try { parsedEvJson = JSON.parse(String(aer[14])); } catch (eEvJ) {}
+        }
+        recoveredAgEvents.push(Object.assign({}, prevEv, parsedEvJson, {
+          id_evento: evId,
+          nome: String(aer[1] || parsedEvJson.nome || prevEv.nome || "Evento"),
+          slug: String(aer[2] || parsedEvJson.slug || prevEv.slug || normalizeLookupSlug(aer[1] || evId)),
+          tipo_evento: String(aer[3] || parsedEvJson.tipo_evento || prevEv.tipo_evento || "ONLINE"),
+          local_evento: String(aer[4] || parsedEvJson.local_evento || prevEv.local_evento || ""),
+          duracao_minutos: Number(aer[5]) || parsedEvJson.duracao_minutos || prevEv.duracao_minutos || 30,
+          capacidade_padrao: Number(aer[6]) || parsedEvJson.capacidade_padrao || prevEv.capacidade_padrao || 1,
+          status: String(aer[7] || parsedEvJson.status || prevEv.status || "PUBLICADO"),
+          agenda_publica_ativa: String(aer[8] || "").toLowerCase() !== "não" && String(aer[8] || "").toLowerCase() !== "nao",
+          visitas: Number(aer[9]) || parsedEvJson.visitas || prevEv.visitas || 0,
+          product_id: String(aer[10] || parsedEvJson.product_id || prevEv.product_id || ""),
+          criado_em: String(aer[11] || parsedEvJson.criado_em || prevEv.criado_em || new Date().toISOString()),
+          produto_nome: aer[12] ? String(aer[12]) : (parsedEvJson.produto_nome || prevEv.produto_nome || ""),
+          produto_valor: aer[13] !== undefined && aer[13] !== "" ? Number(aer[13]) : (parsedEvJson.produto_valor !== undefined ? parsedEvJson.produto_valor : prevEv.produto_valor)
+        }));
+      }
+      continue;
+    }
+
+    // Agenda_Agendamentos
+    if (sNameNorm === "agenda_agendamentos") {
+      hasAgBookingsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var abi = 1; abi < sValues.length; abi++) {
+        var abr = sValues[abi];
+        if (!rowHasAnyContent(abr)) continue;
+        var bkId = String(abr[0] || ("bk_" + abi)).trim();
+        var prevBk = prevAgBookingById[bkId] || {};
+        var parsedBkJson = {};
+        if (abr[15]) {
+          try { parsedBkJson = JSON.parse(String(abr[15])); } catch (eBkJ) {}
+        }
+        recoveredAgBookings.push(Object.assign({}, prevBk, parsedBkJson, {
+          id_agendamento: bkId,
+          protocolo: String(abr[1] || parsedBkJson.protocolo || prevBk.protocolo || ""),
+          evento_nome: String(abr[2] || parsedBkJson.evento_nome || prevBk.evento_nome || ""),
+          lead_nome: String(abr[3] || parsedBkJson.lead_nome || prevBk.lead_nome || ""),
+          lead_whatsapp: String(abr[4] || parsedBkJson.lead_whatsapp || prevBk.lead_whatsapp || ""),
+          lead_email: String(abr[5] || parsedBkJson.lead_email || prevBk.lead_email || ""),
+          data_agendamento: String(abr[6] || parsedBkJson.data_agendamento || prevBk.data_agendamento || ""),
+          hora_inicio: String(abr[7] || parsedBkJson.hora_inicio || prevBk.hora_inicio || ""),
+          hora_fim: String(abr[8] || parsedBkJson.hora_fim || prevBk.hora_fim || ""),
+          status: String(abr[9] || parsedBkJson.status || prevBk.status || "CONFIRMADO"),
+          origem: String(abr[10] || parsedBkJson.origem || prevBk.origem || "PUBLICO"),
+          responsavel_nome: String(abr[11] || parsedBkJson.responsavel_nome || prevBk.responsavel_nome || ""),
+          id_lead: String(abr[12] || parsedBkJson.id_lead || prevBk.id_lead || ""),
+          criado_em: String(abr[13] || parsedBkJson.criado_em || prevBk.criado_em || new Date().toISOString()),
+          tipo_atendimento: abr[14] ? String(abr[14]) : (parsedBkJson.tipo_atendimento || prevBk.tipo_atendimento || "NORMAL")
+        }));
+      }
+      continue;
+    }
+
+    // Agenda_Horarios
+    if (sNameNorm === "agenda_horarios") {
+      hasAgSchedulesTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var ahi = 1; ahi < sValues.length; ahi++) {
+        var ahr = sValues[ahi];
+        if (!rowHasAnyContent(ahr)) continue;
+        var schJson = {};
+        if (ahr[6]) {
+          try { schJson = JSON.parse(String(ahr[6])); } catch (eSchJ) {}
+        }
+        recoveredAgSchedules.push(Object.assign({}, schJson, {
+          id_horario: String(ahr[0] || ("sch_" + ahi)),
+          id_evento: String(ahr[1] || schJson.id_evento || ""),
+          hora_inicio: String(ahr[2] || schJson.hora_inicio || ""),
+          hora_fim: String(ahr[3] || schJson.hora_fim || ""),
+          capacidade: Number(ahr[4]) || schJson.capacidade || 1,
+          ativo: String(ahr[5] || "").toLowerCase() !== "não" && String(ahr[5] || "").toLowerCase() !== "nao"
+        }));
+      }
+      continue;
+    }
+
+    // Agenda_Campos_Formulario
+    if (sNameNorm === "agenda_campos_formulario") {
+      hasAgFieldsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var afi = 1; afi < sValues.length; afi++) {
+        var afr = sValues[afi];
+        if (!rowHasAnyContent(afr)) continue;
+        var fldJson = {};
+        if (afr[6]) {
+          try { fldJson = JSON.parse(String(afr[6])); } catch (eFldJ) {}
+        }
+        recoveredAgFields.push(Object.assign({}, fldJson, {
+          id_campo: String(afr[0] || ("fld_" + afi)),
+          id_evento: String(afr[1] || fldJson.id_evento || ""),
+          nome_campo: String(afr[2] || fldJson.nome_campo || ""),
+          tipo_campo: String(afr[3] || fldJson.tipo_campo || "TEXTO"),
+          obrigatorio: String(afr[4] || "").toLowerCase() === "sim",
+          ordem: Number(afr[5]) || fldJson.ordem || afi
+        }));
+      }
+      continue;
+    }
+
+    // Agenda_Bloqueios
+    if (sNameNorm === "agenda_bloqueios") {
+      hasAgBlocksTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var abli = 1; abli < sValues.length; abli++) {
+        var ablr = sValues[abli];
+        if (!rowHasAnyContent(ablr)) continue;
+        recoveredAgBlocks.push({
+          id_bloqueio: String(ablr[0] || ("blk_" + abli)),
+          id_evento: String(ablr[1] || ""),
+          data_bloqueio: String(ablr[2] || ""),
+          hora_inicio: String(ablr[3] || ""),
+          hora_fim: String(ablr[4] || ""),
+          motivo: String(ablr[5] || "")
+        });
+      }
+      continue;
+    }
+
+    // Agenda_Itens_Customizados
+    if (sNameNorm === "agenda_itens_customizados") {
+      hasAgCustomItemsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var aci = 1; aci < sValues.length; aci++) {
+        var acr = sValues[aci];
+        if (!rowHasAnyContent(acr)) continue;
+        var customJson = {};
+        if (acr[3]) {
+          try { customJson = JSON.parse(String(acr[3])); } catch (eCuJ) {}
+        }
+        recoveredAgCustomItems.push(Object.assign({}, customJson, {
+          id: String(acr[0] || ("cit_" + aci)),
+          id_evento: String(acr[1] || customJson.id_evento || ""),
+          nome: String(acr[2] || customJson.nome || "")
+        }));
+      }
+      continue;
+    }
+
+    // Objecoes
+    if (sNameNorm === "objecoes") {
+      hasObjectionsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var obi = 1; obi < sValues.length; obi++) {
+        var obr = sValues[obi];
+        if (!rowHasAnyContent(obr)) continue;
+        recoveredObjections.push({
+          id: String(obr[0] || ("obj_" + obi)),
+          title: String(obr[1] || ""),
+          category: String(obr[2] || "Geral"),
+          response: String(obr[3] || ""),
+          createdAt: String(obr[4] || "")
+        });
+      }
+      continue;
+    }
+
+    // Automacoes
+    if (sNameNorm === "automacoes") {
+      hasAutomationsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var aui = 1; aui < sValues.length; aui++) {
+        var aur = sValues[aui];
+        if (!rowHasAnyContent(aur)) continue;
+        var autJson = {};
+        if (aur[5]) {
+          try { autJson = JSON.parse(String(aur[5])); } catch (eAuJ) {}
+        }
+        recoveredAutomations.push(Object.assign({}, autJson, {
+          id: String(aur[0] || ("aut_" + aui)),
+          name: String(aur[1] || autJson.name || "Automação"),
+          category: String(aur[2] || autJson.category || "Geral"),
+          active: String(aur[3] || "").toLowerCase() === "sim",
+          runs: Number(aur[4]) || autJson.runs || 0
+        }));
+      }
+      continue;
+    }
+
+    // Agenda_Lista_Espera
+    if (sNameNorm === "agenda_lista_espera") {
+      hasAgWaitTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var awi = 1; awi < sValues.length; awi++) {
+        var awr = sValues[awi];
+        if (!rowHasAnyContent(awr)) continue;
+        recoveredAgWait.push({
+          id_espera: String(awr[0] || ("wait_" + awi)),
+          evento_nome: String(awr[1] || ""),
+          nome: String(awr[2] || ""),
+          whatsapp: String(awr[3] || ""),
+          email: String(awr[4] || ""),
+          local: String(awr[5] || ""),
+          observacoes: String(awr[6] || ""),
+          id_lead: String(awr[7] || ""),
+          criado_em: String(awr[8] || new Date().toISOString())
+        });
+      }
+      continue;
+    }
+
+    // Agenda_Metas
+    if (sNameNorm === "agenda_metas") {
+      hasAgGoalsTab = true;
+      if (!sValues || sValues.length < 2) continue;
+      for (var agi = 1; agi < sValues.length; agi++) {
+        var agr = sValues[agi];
+        if (!rowHasAnyContent(agr)) continue;
+        recoveredAgGoals.push({
+          id_meta: String(agr[0] || ("MET-" + agi)),
+          titulo: String(agr[1] || "Meta"),
+          tipo: String(agr[2] || "EVENTO"),
+          responsavel_id: String(agr[3] || "GERAL"),
+          id_evento: String(agr[4] || ""),
+          periodo: String(agr[5] || ""),
+          meta_alvo: Number(agr[6]) || 0,
+          meta_visitas: Number(agr[7]) || 0,
+          meta_leads: Number(agr[8]) || 0,
+          meta_conversao: Number(agr[9]) || 0,
+          valor_manual: Number(agr[10]) || 0,
+          criado_em: String(agr[11] || new Date().toISOString())
+        });
+      }
+      continue;
+    }
   }
+
+  // Reconciliação das Landing Pages (autoritativa quando authoritative=true, sem reler o Sheets!)
+  if (hasLpTab) {
+    var enrichedSheetLps = sheetLpsRecovered.map(function(sLp) {
+      var prevMatch = (sLp.id && prevLpById[String(sLp.id)]) || (sLp.slug && prevLpBySlug[String(sLp.slug).toLowerCase()]) || null;
+      if (!prevMatch && folder && sLp.id) {
+        prevMatch = readLpFileFromDrive(folder, sLp.id, sLp.id);
+      }
+      return prevMatch ? mergeSingleLandingPageCandidate(sLp, prevMatch) : sLp;
+    });
+
+    if (authoritative) {
+      forcedData.landingPages = enrichedSheetLps;
+      var keptLpIdSet = {};
+      var keptLpSlugSet = {};
+      enrichedSheetLps.forEach(function(lp) {
+        if (lp && lp.id) keptLpIdSet[String(lp.id)] = true;
+        if (lp && lp.slug) keptLpSlugSet[String(lp.slug).toLowerCase()] = true;
+      });
+      if (forcedData.activePreviewPage) {
+        var apId = String(forcedData.activePreviewPage.id || "");
+        var apSlug = String(forcedData.activePreviewPage.slug || "").toLowerCase();
+        if (!keptLpIdSet[apId] && (!apSlug || !keptLpSlugSet[apSlug])) {
+          forcedData.activePreviewPage = null;
+        }
+      }
+      if (forcedData.lpAnalytics && forcedData.lpAnalytics.configsById) {
+        var nextConfigs = {};
+        Object.keys(forcedData.lpAnalytics.configsById).forEach(function(ck) {
+          if (keptLpIdSet[ck] || keptLpSlugSet[String(ck).toLowerCase()]) {
+            nextConfigs[ck] = forcedData.lpAnalytics.configsById[ck];
+          }
+        });
+        forcedData.lpAnalytics.configsById = nextConfigs;
+      }
+      if (folder) {
+        pruneLpFolderToIds(folder, enrichedSheetLps);
+        invalidateLpCache(previousLps);
+      }
+    } else {
+      for (var sri = 0; sri < enrichedSheetLps.length; sri++) {
+        var sLpAdd = enrichedSheetLps[sri];
+        var existingIndex = forcedData.landingPages.findIndex(function(p) {
+          return p && (p.id === sLpAdd.id || (sLpAdd.slug && p.slug === sLpAdd.slug));
+        });
+        if (existingIndex !== -1) {
+          forcedData.landingPages[existingIndex] = mergeSingleLandingPageCandidate(sLpAdd, forcedData.landingPages[existingIndex]);
+        } else {
+          forcedData.landingPages.push(sLpAdd);
+        }
+      }
+    }
+  }
+
+  // Reconciliação de Leads (authoritative substitui leads e limpa leads_landing_pages duplicados/apagados)
+  if (hasAnyLeadsTab) {
+    if (authoritative) {
+      forcedData.leads = recoveredLeadsList;
+      forcedData.leads_landing_pages = [];
+    } else {
+      var existLeadIds = {};
+      forcedData.leads.forEach(function(l) { if (l && l.id) existLeadIds[String(l.id)] = true; });
+      recoveredLeadsList.forEach(function(rl) {
+        if (!existLeadIds[String(rl.id)]) {
+          existLeadIds[String(rl.id)] = true;
+          forcedData.leads.push(rl);
+        }
+      });
+    }
+  }
+
+  if (hasUsersTab) {
+    if (authoritative) {
+      forcedData.users = recoveredUsers;
+    } else {
+      if (!Array.isArray(forcedData.users)) forcedData.users = [];
+      var exU = {};
+      forcedData.users.forEach(function(u) { if (u && u.email) exU[String(u.email).toLowerCase()] = true; });
+      recoveredUsers.forEach(function(ru) { if (!exU[ru.email.toLowerCase()]) forcedData.users.push(ru); });
+    }
+  }
+
+  if (hasProductsTab) {
+    if (authoritative) {
+      forcedData.products = recoveredProducts;
+    } else {
+      var exP = {};
+      forcedData.products.forEach(function(p) { if (p && p.id) exP[String(p.id)] = true; });
+      recoveredProducts.forEach(function(rp) { if (!exP[rp.id]) forcedData.products.push(rp); });
+    }
+  }
+
+  if (hasSurveysTab) {
+    if (authoritative) {
+      forcedData.surveys = recoveredSurveys;
+    } else {
+      if (!Array.isArray(forcedData.surveys)) forcedData.surveys = [];
+      var exSv = {};
+      forcedData.surveys.forEach(function(sv) { if (sv && sv.id) exSv[String(sv.id)] = true; });
+      recoveredSurveys.forEach(function(rsv) { if (!exSv[rsv.id]) forcedData.surveys.push(rsv); });
+    }
+  }
+
+  if (hasResponsesTab && authoritative) {
+    forcedData.surveyResponses = recoveredResponses;
+  }
+
+  if (hasTasksTab) {
+    if (authoritative) {
+      forcedData.tasks = recoveredTasks;
+    } else {
+      if (!Array.isArray(forcedData.tasks)) forcedData.tasks = [];
+      var exTk = {};
+      forcedData.tasks.forEach(function(t) { if (t && t.id) exTk[String(t.id)] = true; });
+      recoveredTasks.forEach(function(rt) { if (!exTk[rt.id]) forcedData.tasks.push(rt); });
+    }
+  }
+
+  if (hasInvTab) {
+    if (authoritative) {
+      forcedData.marketingInvestments = recoveredInvestments;
+    } else {
+      if (!Array.isArray(forcedData.marketingInvestments)) forcedData.marketingInvestments = [];
+      var exInv = {};
+      forcedData.marketingInvestments.forEach(function(inv) { if (inv && inv.id) exInv[String(inv.id)] = true; });
+      recoveredInvestments.forEach(function(rinv) { if (!exInv[rinv.id]) forcedData.marketingInvestments.push(rinv); });
+    }
+  }
+
+  if (hasPlaybooksTab && authoritative) {
+    forcedData.playbooks = recoveredPlaybooks;
+  }
+
+  if (hasHistTab && authoritative) {
+    forcedData.historico_pipeline = recoveredHist;
+  }
+
+  if (hasAgEventsTab && authoritative) {
+    forcedData.agendaEvents = recoveredAgEvents;
+  }
+
+  if (hasAgBookingsTab && authoritative) {
+    forcedData.agendaBookings = recoveredAgBookings;
+  }
+
+  if (hasAgWaitTab && authoritative) {
+    forcedData.agendaWaitlist = recoveredAgWait;
+  }
+
+  if (hasAgGoalsTab && authoritative) {
+    forcedData.agendaGoals = recoveredAgGoals;
+  }
+
+  if (hasAgSchedulesTab && authoritative) {
+    forcedData.agendaSchedules = recoveredAgSchedules;
+  }
+
+  if (hasAgFieldsTab && authoritative) {
+    forcedData.agendaFormFields = recoveredAgFields;
+  }
+
+  if (hasAgBlocksTab && authoritative) {
+    forcedData.agendaBlocks = recoveredAgBlocks;
+  }
+
+  if (hasAgResponsesTab && authoritative) {
+    forcedData.agendaFormResponses = recoveredAgResponses;
+  }
+
+  if (hasAgCustomItemsTab && authoritative) {
+    forcedData.agendaCustomItems = recoveredAgCustomItems;
+  }
+
+  if (hasObjectionsTab && authoritative) {
+    forcedData.objections = recoveredObjections;
+  }
+
+  if (hasAutomationsTab && authoritative) {
+    forcedData.automations = recoveredAutomations;
+  }
+
   return forcedData;
 }
 
@@ -1900,8 +2930,8 @@ function syncDataToGoogleSheets(ss, data) {
     writeRowsToSheet(sheetTasks, rowsTasks);
   }
 
-  var invData = Array.isArray(data.marketingInvestments) ? data.marketingInvestments : (Array.isArray(data.marketing_investments) ? data.marketing_investments : []);
-  if (invData.length > 0) {
+  if (Array.isArray(data.marketingInvestments) || Array.isArray(data.marketing_investments)) {
+    var invData = Array.isArray(data.marketingInvestments) ? data.marketingInvestments : (Array.isArray(data.marketing_investments) ? data.marketing_investments : []);
     var sheetInv = getOrCreateSheet(ss, "Investimentos_Marketing", [
       "ID", "Canal / Mídia", "Valor Investido (R$)", "Data Início", "Data Fim", "ID Landing Page / Campanha", "Descrição / Detalhes", "Data Lançamento"
     ]);
@@ -1942,8 +2972,8 @@ function syncDataToGoogleSheets(ss, data) {
     writeRowsToSheet(sheetPipes, rowsPipes);
   }
 
-  var histData = Array.isArray(data.historico_pipeline) ? data.historico_pipeline : (Array.isArray(data.pipelineHistory) ? data.pipelineHistory : []);
-  if (histData.length > 0) {
+  if (Array.isArray(data.historico_pipeline) || Array.isArray(data.pipelineHistory)) {
+    var histData = Array.isArray(data.historico_pipeline) ? data.historico_pipeline : (Array.isArray(data.pipelineHistory) ? data.pipelineHistory : []);
     var sheetHist = getOrCreateSheet(ss, "Historico_Pipeline", [
       "ID Histórico", "ID Lead", "Nome Lead", "Funil Anterior", "Etapa Anterior", "Novo Funil", "Nova Etapa", "Responsável Anterior", "Novo Responsável", "Tipo Movimentação", "Usuário", "Data / Hora", "Observações"
     ]);
@@ -1959,14 +2989,17 @@ function syncDataToGoogleSheets(ss, data) {
 
   if (Array.isArray(data.agendaEvents)) {
     var sheetAgEvents = getOrCreateSheet(ss, "Agenda_Eventos", [
-      "ID Evento", "Nome", "Slug", "Tipo", "Local", "Duração (min)", "Capacidade", "Status", "Agenda Pública", "Visitas", "Produto ID", "Criado Em"
+      "ID Evento", "Nome", "Slug", "Tipo", "Local", "Duração (min)", "Capacidade", "Status", "Agenda Pública", "Visitas", "Produto ID", "Criado Em", "Produto / Oferta", "Valor Total (R$)", "Config JSON"
     ]);
     var rowsAgEvents = data.agendaEvents.map(function(ev) {
+      var evJson = "";
+      try { evJson = JSON.stringify(ev); } catch (eEvS) {}
       return [
         ev.id_evento || "", ev.nome || "", ev.slug || "", ev.tipo_evento || "ONLINE",
         ev.local_evento || "", Number(ev.duracao_minutos || 30), Number(ev.capacidade_padrao || 1),
         ev.status || "PUBLICADO", ev.agenda_publica_ativa !== false ? "Sim" : "Não",
-        Number(ev.visitas || 0), ev.product_id || "", ev.criado_em || ""
+        Number(ev.visitas || 0), ev.product_id || "", ev.criado_em || "",
+        ev.produto_nome || "", Number(ev.produto_valor || 0), evJson
       ];
     });
     writeRowsToSheet(sheetAgEvents, rowsAgEvents);
@@ -1974,21 +3007,93 @@ function syncDataToGoogleSheets(ss, data) {
 
   if (Array.isArray(data.agendaBookings)) {
     var sheetAgBookings = getOrCreateSheet(ss, "Agenda_Agendamentos", [
-      "ID", "Protocolo", "Evento", "Participante", "WhatsApp", "Email", "Data", "Início", "Fim", "Status", "Origem", "Responsável", "ID Lead", "Criado Em"
+      "ID", "Protocolo", "Evento", "Participante", "WhatsApp", "Email", "Data", "Início", "Fim", "Status", "Origem", "Responsável", "ID Lead", "Criado Em", "Tipo Atendimento", "Config JSON"
     ]);
     var rowsAgBookings = data.agendaBookings.map(function(b) {
+      var bkJson = "";
+      try { bkJson = JSON.stringify(b); } catch (eBkS) {}
       return [
         b.id_agendamento || "", b.protocolo || "", b.evento_nome || b.id_evento || "",
         b.lead_nome || "", b.lead_whatsapp || "", b.lead_email || "",
         b.data_agendamento || "", b.hora_inicio || "", b.hora_fim || "",
         b.status || "CONFIRMADO", b.origem || "PUBLICO", b.responsavel_nome || "",
-        b.id_lead || "", b.criado_em || ""
+        b.id_lead || "", b.criado_em || "", b.tipo_atendimento || "NORMAL", bkJson
       ];
     });
     writeRowsToSheet(sheetAgBookings, rowsAgBookings);
   }
 
-  if (Array.isArray(data.agendaWaitlist) && data.agendaWaitlist.length > 0) {
+  if (Array.isArray(data.agendaSchedules)) {
+    var sheetAgSchedules = getOrCreateSheet(ss, "Agenda_Horarios", [
+      "ID Horário", "ID Evento", "Início", "Fim", "Capacidade", "Ativo", "Config JSON"
+    ]);
+    var rowsAgSchedules = data.agendaSchedules.map(function(sch) {
+      var schStr = "";
+      try { schStr = JSON.stringify(sch); } catch (eSchS) {}
+      return [
+        sch.id_horario || "", sch.id_evento || "", sch.hora_inicio || "", sch.hora_fim || "",
+        Number(sch.capacidade || 1), sch.ativo !== false ? "Sim" : "Não", schStr
+      ];
+    });
+    writeRowsToSheet(sheetAgSchedules, rowsAgSchedules);
+  }
+
+  if (Array.isArray(data.agendaFormFields)) {
+    var sheetAgFields = getOrCreateSheet(ss, "Agenda_Campos_Formulario", [
+      "ID Campo", "ID Evento", "Nome Campo", "Tipo", "Obrigatório", "Ordem", "Config JSON"
+    ]);
+    var rowsAgFields = data.agendaFormFields.map(function(f, idxF) {
+      var fldStr = "";
+      try { fldStr = JSON.stringify(f); } catch (eFldS) {}
+      return [
+        f.id_campo || "", f.id_evento || "", f.nome_campo || "", f.tipo_campo || "TEXTO",
+        f.obrigatorio ? "Sim" : "Não", Number(f.ordem || idxF + 1), fldStr
+      ];
+    });
+    writeRowsToSheet(sheetAgFields, rowsAgFields);
+  }
+
+  if (Array.isArray(data.agendaBlocks)) {
+    var sheetAgBlocks = getOrCreateSheet(ss, "Agenda_Bloqueios", [
+      "ID Bloqueio", "ID Evento", "Data", "Início", "Fim", "Motivo"
+    ]);
+    var rowsAgBlocks = data.agendaBlocks.map(function(bl) {
+      return [
+        bl.id_bloqueio || "", bl.id_evento || "", bl.data_bloqueio || "",
+        bl.hora_inicio || "", bl.hora_fim || "", bl.motivo || ""
+      ];
+    });
+    writeRowsToSheet(sheetAgBlocks, rowsAgBlocks);
+  }
+
+  if (Array.isArray(data.agendaFormResponses)) {
+    var sheetAgResponses = getOrCreateSheet(ss, "Agenda_Respostas", [
+      "ID Resposta", "ID Agendamento", "ID Campo", "Nome Campo", "Valor Resposta", "Criado Em"
+    ]);
+    var rowsAgResponses = data.agendaFormResponses.map(function(ar) {
+      return [
+        ar.id_resposta || "", ar.id_agendamento || "", ar.id_campo || "",
+        ar.nome_campo || "", ar.valor_resposta || "", ar.criado_em || ""
+      ];
+    });
+    writeRowsToSheet(sheetAgResponses, rowsAgResponses);
+  }
+
+  if (Array.isArray(data.agendaCustomItems)) {
+    var sheetAgCustom = getOrCreateSheet(ss, "Agenda_Itens_Customizados", [
+      "ID Item", "ID Evento", "Nome", "Config JSON"
+    ]);
+    var rowsAgCustom = data.agendaCustomItems.map(function(ci) {
+      var ciStr = "";
+      try { ciStr = JSON.stringify(ci); } catch (eCiS) {}
+      return [
+        ci.id || "", ci.id_evento || "", ci.nome || "", ciStr
+      ];
+    });
+    writeRowsToSheet(sheetAgCustom, rowsAgCustom);
+  }
+
+  if (Array.isArray(data.agendaWaitlist)) {
     var sheetAgWait = getOrCreateSheet(ss, "Agenda_Lista_Espera", [
       "ID Espera", "Evento", "Nome", "WhatsApp", "Email", "Local", "Observações", "ID Lead", "Criado Em"
     ]);
@@ -1999,6 +3104,47 @@ function syncDataToGoogleSheets(ss, data) {
       ];
     });
     writeRowsToSheet(sheetAgWait, rowsAgWait);
+  }
+
+  if (Array.isArray(data.agendaGoals)) {
+    var sheetAgGoals = getOrCreateSheet(ss, "Agenda_Metas", [
+      "ID Meta", "Título", "Tipo", "Responsável", "ID Evento", "Período", "Meta Alvo", "Meta Visitas", "Meta Leads", "Meta Conversão (%)", "Valor Manual", "Criado Em"
+    ]);
+    var rowsAgGoals = data.agendaGoals.map(function(g) {
+      return [
+        g.id_meta || "", g.titulo || "", g.tipo || "EVENTO", g.responsavel_id || "GERAL",
+        g.id_evento || "", g.periodo || "", Number(g.meta_alvo || 0), Number(g.meta_visitas || 0),
+        Number(g.meta_leads || 0), Number(g.meta_conversao || 0), Number(g.valor_manual || 0), g.criado_em || ""
+      ];
+    });
+    writeRowsToSheet(sheetAgGoals, rowsAgGoals);
+  }
+
+  if (Array.isArray(data.objections)) {
+    var sheetObj = getOrCreateSheet(ss, "Objecoes", [
+      "ID", "Objeção / Título", "Categoria", "Resposta Recomendada", "Data Criação"
+    ]);
+    var rowsObj = data.objections.map(function(ob) {
+      return [
+        ob.id || "", ob.title || "", ob.category || "Geral", ob.response || "", ob.createdAt || ""
+      ];
+    });
+    writeRowsToSheet(sheetObj, rowsObj);
+  }
+
+  if (Array.isArray(data.automations)) {
+    var sheetAut = getOrCreateSheet(ss, "Automacoes", [
+      "ID", "Nome", "Categoria", "Ativo", "Execuções", "Config JSON"
+    ]);
+    var rowsAut = data.automations.map(function(au) {
+      var auStr = "";
+      try { auStr = JSON.stringify(au); } catch (eAuS) {}
+      return [
+        au.id || "", au.name || "", au.category || "Geral",
+        au.active ? "Sim" : "Não", Number(au.runs || 0), auStr
+      ];
+    });
+    writeRowsToSheet(sheetAut, rowsAut);
   }
 }
 
@@ -2052,6 +3198,7 @@ function upsertSingleLandingPageInSheet(ss, rawLp) {
     "Última Atualização", "Config JSON", "Config JSON (Cont.)", "Config JSON (Cont. 2)"
   ];
   var sheetLP = getOrCreateSheet(ss, "Landing_Pages", lpHeaders);
+  unhideSheetRowsAndFilters(sheetLP);
   var rowValues = buildLpRowValues(rawLp);
   var data = sheetLP.getDataRange().getValues();
   var targetId = String(rawLp.id || "").trim();
@@ -2190,6 +3337,31 @@ function putSurveyToCache(queryKey, surveyObj, companyObj) {
   } catch (e) {}
 }
 
+function invalidateSurveyCache(surveyListOrKeys) {
+  try {
+    if (!surveyListOrKeys) return;
+    var keys = [];
+    var arr = Array.isArray(surveyListOrKeys) ? surveyListOrKeys : [surveyListOrKeys];
+    arr.forEach(function(item) {
+      if (!item) return;
+      if (typeof item === "string") {
+        keys.push(buildSurveyCacheKey(item));
+        keys.push(buildSurveyCacheKey(normalizeLookupSlug(item)));
+      } else {
+        if (item.id) keys.push(buildSurveyCacheKey(item.id));
+        if (item.slug) {
+          keys.push(buildSurveyCacheKey(item.slug));
+          keys.push(buildSurveyCacheKey(normalizeLookupSlug(item.slug)));
+        }
+        if (item.name || item.title) keys.push(buildSurveyCacheKey(normalizeLookupSlug(item.name || item.title)));
+      }
+    });
+    if (keys.length > 0) {
+      CacheService.getScriptCache().removeAll(keys);
+    }
+  } catch (e) {}
+}
+
 function invalidateLpCache(lpListOrKeys) {
   try {
     if (!lpListOrKeys) return;
@@ -2278,6 +3450,51 @@ function invalidateDatabaseCache() {
 // =========================================================================
 // SEGURANÇA, DRIVE FOLDERS, SHEETS BATCH HELPERS E BACKUP DIÁRIO
 // =========================================================================
+function inspectDriveDataState(folder, ss) {
+  var summary = {
+    leads: 0,
+    landingPages: 0,
+    surveys: 0,
+    products: 0,
+    tasks: 0,
+    agendaEvents: 0,
+    agendaBookings: 0,
+    playbooks: 0,
+    totalRecords: 0
+  };
+  try {
+    var raw = readDatabaseRootRaw(folder);
+    if (raw && typeof raw === "object") {
+      summary.leads = (Array.isArray(raw.leads) ? raw.leads.length : 0) + (Array.isArray(raw.leads_landing_pages) ? raw.leads_landing_pages.length : 0);
+      summary.landingPages = Array.isArray(raw.landingPages) ? raw.landingPages.length : 0;
+      summary.surveys = Array.isArray(raw.surveys) ? raw.surveys.length : 0;
+      summary.products = Array.isArray(raw.products) ? raw.products.length : 0;
+      summary.tasks = Array.isArray(raw.tasks) ? raw.tasks.length : 0;
+      summary.agendaEvents = Array.isArray(raw.agendaEvents) ? raw.agendaEvents.length : 0;
+      summary.agendaBookings = Array.isArray(raw.agendaBookings) ? raw.agendaBookings.length : 0;
+      summary.playbooks = Array.isArray(raw.playbooks) ? raw.playbooks.length : 0;
+    }
+    if (ss) {
+      var checkSheetRows = function(name) {
+        var sh = ss.getSheetByName(name);
+        return sh ? Math.max(0, sh.getLastRow() - 1) : 0;
+      };
+      summary.leads = Math.max(summary.leads, checkSheetRows("Leads") + checkSheetRows("Leads_LandingPages"));
+      summary.landingPages = Math.max(summary.landingPages, checkSheetRows("Landing_Pages"));
+      summary.surveys = Math.max(summary.surveys, checkSheetRows("Diagnosticos_Surveys"));
+      summary.products = Math.max(summary.products, checkSheetRows("Produtos"));
+      summary.agendaEvents = Math.max(summary.agendaEvents, checkSheetRows("Agenda_Eventos"));
+      summary.agendaBookings = Math.max(summary.agendaBookings, checkSheetRows("Agenda_Agendamentos"));
+      summary.playbooks = Math.max(summary.playbooks, checkSheetRows("Playbooks"));
+    }
+    summary.totalRecords = summary.leads + summary.landingPages + summary.surveys + summary.products + summary.tasks + summary.agendaEvents + summary.agendaBookings + summary.playbooks;
+  } catch (eInsp) {}
+  return {
+    hasExistingData: summary.totalRecords > 0,
+    dataSummary: summary
+  };
+}
+
 function validateSecurityToken(e, payload) {
   var scriptSecret = PropertiesService.getScriptProperties().getProperty("API_SECRET") || "";
   if (!scriptSecret) {
@@ -2295,11 +3512,80 @@ function validateSecurityToken(e, payload) {
   return { valid: false, error: "Acesso não autorizado: Token de segurança (API Secret) ausente ou inválido." };
 }
 
+function unhideSheetRowsAndFilters(sheet) {
+  if (!sheet) return;
+  try {
+    if (typeof sheet.isSheetHidden === "function" && sheet.isSheetHidden()) {
+      sheet.showSheet();
+    }
+  } catch (eSh) {}
+  try {
+    var existingFilter = sheet.getFilter();
+    if (existingFilter) existingFilter.remove();
+  } catch (eFilt) {}
+  try {
+    var maxRows = sheet.getMaxRows();
+    if (maxRows > 0) sheet.showRows(1, maxRows);
+  } catch (eRows) {}
+  try {
+    var maxCols = sheet.getMaxColumns();
+    if (maxCols > 0) sheet.showColumns(1, maxCols);
+  } catch (eCols) {}
+}
+
+function unhideAllSheets(ss) {
+  if (!ss) return;
+  try {
+    var sheets = ss.getSheets();
+    for (var i = 0; i < sheets.length; i++) {
+      unhideSheetRowsAndFilters(sheets[i]);
+    }
+  } catch (eAll) {}
+}
+
+function trashLpFileInDrive(folder, lpId) {
+  try {
+    if (!folder || !lpId) return;
+    var lpFolder = getLpJsonFolder(folder, false);
+    if (!lpFolder) return;
+    var files = lpFolder.getFilesByName(getSafeLpFileName(lpId));
+    while (files.hasNext()) {
+      try { files.next().setTrashed(true); } catch (eTr) {}
+    }
+  } catch (e) {}
+}
+
+function pruneLpFolderToIds(folder, keptLps) {
+  try {
+    if (!folder) return;
+    var keepFileNames = {};
+    (keptLps || []).forEach(function(lp) {
+      if (lp && lp.id) keepFileNames[getSafeLpFileName(lp.id)] = true;
+    });
+    var lpFolder = getLpJsonFolder(folder, false);
+    if (lpFolder) {
+      var it = lpFolder.getFiles();
+      while (it.hasNext()) {
+        var f = it.next();
+        if (!keepFileNames[f.getName()]) {
+          try { f.setTrashed(true); } catch (eT) {}
+        }
+      }
+    }
+    rebuildLpIndexFromList(folder, keptLps || []);
+  } catch (e) {}
+}
+
 function writeRowsToSheet(sheet, rows) {
+  unhideSheetRowsAndFilters(sheet);
   var lastRow = sheet.getLastRow();
-  var lastCol = sheet.getLastColumn() || (rows && rows[0] ? rows[0].length : 1);
-  if (lastRow > 1 && lastCol > 0) {
-    sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+  var maxRows = sheet.getMaxRows();
+  var lastCol = Math.max(sheet.getLastColumn(), (rows && rows[0] ? rows[0].length : 1));
+  if (maxRows > 1 && lastCol > 0) {
+    var clearCount = Math.max(lastRow - 1, 0);
+    if (clearCount > 0) {
+      sheet.getRange(2, 1, Math.min(clearCount, maxRows - 1), lastCol).clearContent();
+    }
   }
   if (rows && rows.length > 0 && rows[0] && rows[0].length > 0) {
     sheet.getRange(2, 1, rows.length, rows[0].length).setValues(rows);

@@ -26,6 +26,7 @@ function PlaybooksPage() {
   const [search, setSearch] = useState("");
   const [editingPB, setEditingPB] = useState<Partial<Playbook> | null>(null);
   const [selectedPBId, setSelectedPBId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filteredPlaybooks = useMemo(() => {
     return playbooks.filter((pb: Playbook) => {
@@ -132,7 +133,14 @@ function PlaybooksPage() {
                   </button>
                   <div className="absolute top-3 right-3 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                     <button onClick={(e) => { e.stopPropagation(); setEditingPB(p); }} className="p-1.5 rounded-md bg-background border border-border hover:bg-muted text-muted-foreground"><Pencil className="h-3 w-3" /></button>
-                    <button onClick={(e) => { e.stopPropagation(); if(confirm("Excluir?")) deletePlaybook(p.id); }} className="p-1.5 rounded-md bg-background border border-border hover:bg-destructive/10 hover:text-destructive text-muted-foreground"><Trash2 className="h-3 w-3" /></button>
+                    {confirmDeleteId === p.id ? (
+                      <div className="flex items-center gap-1 bg-background border border-destructive/40 rounded-md px-1.5 py-0.5 shadow-sm" onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => { deletePlaybook(p.id); setConfirmDeleteId(null); }} className="text-[10px] font-bold text-destructive hover:underline cursor-pointer">Confirmar</button>
+                        <button onClick={() => setConfirmDeleteId(null)} className="text-[10px] font-bold text-muted-foreground hover:text-foreground cursor-pointer">Não</button>
+                      </div>
+                    ) : (
+                      <button onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(p.id); }} className="p-1.5 rounded-md bg-background border border-border hover:bg-destructive/10 hover:text-destructive text-muted-foreground"><Trash2 className="h-3 w-3" /></button>
+                    )}
                   </div>
                 </div>
               );

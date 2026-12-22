@@ -43,6 +43,8 @@ export function LeadDrawer({ lead, stages, onClose, onUpdate, onDelete }: LeadDr
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [expandedCopilotDocId, setExpandedCopilotDocId] = useState<string | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+  const [confirmDeleteLead, setConfirmDeleteLead] = useState(false);
+  const [confirmMarkLost, setConfirmMarkLost] = useState(false);
   const [note, setNote] = useState("");
   
   const [editForm, setEditForm] = useState({
@@ -245,8 +247,7 @@ export function LeadDrawer({ lead, stages, onClose, onUpdate, onDelete }: LeadDr
   };
 
   const handleMarkLost = () => {
-    if (!confirm(`Confirmar descarte de '${lead.name}'?`)) return;
-    
+    setConfirmMarkLost(false);
     const now = new Date().toLocaleString('pt-BR');
     const activity = { 
       id: `lost-${Date.now()}`, 
@@ -361,9 +362,29 @@ export function LeadDrawer({ lead, stages, onClose, onUpdate, onDelete }: LeadDr
                   <button onClick={() => setIsEditing(true)} className="p-2 rounded-lg text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors" title="Editar informações">
                     <Pencil className="h-4 w-4" />
                   </button>
-                  <button onClick={() => { if(confirm("Excluir lead permanentemente?")) { onDelete(lead.id); onClose(); } }} className="p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors" title="Excluir">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  {confirmDeleteLead ? (
+                    <div className="flex items-center gap-1 bg-destructive/10 border border-destructive/30 rounded-lg px-2 py-1">
+                      <span className="text-[10px] font-bold text-destructive">Excluir?</span>
+                      <button
+                        type="button"
+                        onClick={() => { onDelete(lead.id); onClose(); }}
+                        className="px-2 py-0.5 rounded bg-destructive text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        Sim
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteLead(false)}
+                        className="px-2 py-0.5 rounded bg-muted text-foreground text-[10px] font-bold cursor-pointer"
+                      >
+                        Não
+                      </button>
+                    </div>
+                  ) : (
+                    <button onClick={() => setConfirmDeleteLead(true)} className="p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors" title="Excluir">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                   <button onClick={onClose} className="p-2 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
                     <X className="h-5 w-5" />
                   </button>
@@ -1117,12 +1138,34 @@ export function LeadDrawer({ lead, stages, onClose, onUpdate, onDelete }: LeadDr
                 
                 <div className="flex gap-2 pt-2">
                   {lead.stage !== "Perdido" && lead.stage !== "Ganho" && (
-                    <button 
-                      onClick={handleMarkLost}
-                      className="flex-1 text-[10px] font-black uppercase py-3 rounded-xl border border-destructive/30 text-destructive hover:bg-destructive/5 transition-all flex items-center justify-center gap-1.5"
-                    >
-                      <Ban className="h-3.5 w-3.5" /> Perder Lead
-                    </button>
+                    confirmMarkLost ? (
+                      <div className="flex-1 flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl border border-destructive/40 bg-destructive/10">
+                        <span className="text-[10px] font-bold text-destructive">Descartar lead?</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={handleMarkLost}
+                            className="px-2.5 py-1 rounded-lg bg-destructive text-white text-[10px] font-black uppercase cursor-pointer"
+                          >
+                            Sim
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmMarkLost(false)}
+                            className="px-2.5 py-1 rounded-lg bg-muted text-foreground text-[10px] font-bold uppercase cursor-pointer"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button 
+                        onClick={() => setConfirmMarkLost(true)}
+                        className="flex-1 text-[10px] font-black uppercase py-3 rounded-xl border border-destructive/30 text-destructive hover:bg-destructive/5 transition-all flex items-center justify-center gap-1.5"
+                      >
+                        <Ban className="h-3.5 w-3.5" /> Perder Lead
+                      </button>
+                    )
                   )}
                   {nextStage && (
                     <button 

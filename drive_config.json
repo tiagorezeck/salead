@@ -1,12 +1,11 @@
 {
-  "webappUrl": "https://script.google.com/macros/s/AKfycbwTqa9pc_cLvtZfraT7jMFz6KZZtLQ5NxLfsjetvu8H6RzkndhkdoZuHkR_BAxopSX8/exec",
+  "webappUrl": "",
   "autoSync": true,
   "folderName": "SALEAD/AppDatabase_Data",
-  "syncStatus": "synced",
-  "connected": true,
-  "lastSyncTimestamp": 1792984758939,
-  "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1BsOiK5dC7acweEnFEauh8aDXgKI9vIt4C9OVSw7jMu4/edit",
+  "syncStatus": "offline",
+  "connected": false,
+  "spreadsheetUrl": "",
   "spreadsheetName": "APP_DATABASE_SHEETS",
-  "spreadsheetId": "1BsOiK5dC7acweEnFEauh8aDXgKI9vIt4C9OVSw7jMu4",
-  "lastSyncMessage": "Motor v3.0 Cloud Engine configurado."
+  "spreadsheetId": "",
+  "lastSyncMessage": "Aguardando conexão inicial com Google Apps Script."
 }

@@ -47,7 +47,7 @@ import type {
   AgendaCustomItem,
   AgendaOtherCategory,
 } from "@/types/agenda";
-import { buildWhatsAppLink } from "@/lib/agenda-engine";
+import { buildWhatsAppLink, normalizeTimeHHMM } from "@/lib/agenda-engine";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -57,6 +57,7 @@ interface NormalizedCalendarEvent {
   key: string;
   title: string;
   timeLabel: string;
+  horaInicio: string;
   subtitle: string;
   owner: string;
   statusLabel: string;
@@ -154,6 +155,7 @@ interface AgendaCalendarViewProps {
   onCreateTaskForDate: (dateIso: string) => void;
   onSelectBooking: (booking: AgendaBooking) => void;
   onCreateEvent: () => void;
+  onOpenManualBooking?: (dateIso: string) => void;
   onOpenBookingsTab: () => void;
   onAddCustomItem: (
     item: Omit<AgendaCustomItem, "id" | "criado_em" | "concluido"> & { concluido?: boolean }
@@ -177,6 +179,7 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
   onCreateTaskForDate,
   onSelectBooking,
   onCreateEvent,
+  onOpenManualBooking,
   onOpenBookingsTab,
   onAddCustomItem,
   onUpdateCustomItem,
@@ -191,6 +194,7 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
   const [viewMonth, setViewMonth] = useState<Date>(() => startOfMonth(new Date()));
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
   const [rightTab, setRightTab] = useState<DayDetailTab>("tarefas");
+  const [dayHourFilter, setDayHourFilter] = useState<string>("ALL");
   const [ownerFilter, setOwnerFilter] = useState<string>("all");
 
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
@@ -306,10 +310,12 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
             };
 
       const list = map.get(key) || [];
+      const hi = normalizeTimeHHMM(bk.hora_inicio) || bk.hora_inicio || "";
       list.push({
         key: bk.id_agendamento,
         title: bk.evento_nome || "Agendamento",
         timeLabel: `${bk.hora_inicio || "--:--"} — ${bk.hora_fim || "--:--"}`,
+        horaInicio: hi,
         subtitle: bk.lead_nome || "Visitante",
         owner: bk.responsavel_nome || "Equipe",
         statusLabel: statusMeta.label,
@@ -334,10 +340,12 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
       if (!key) continue;
 
       const list = map.get(key) || [];
+      const ceHi = normalizeTimeHHMM(ce.startTime) || ce.startTime || "";
       list.push({
         key: `lead-ce-${lead.id}-${gid || key}`,
         title: ce.title || `Reunião: ${lead.name}`,
         timeLabel: `${ce.startTime || "--:--"}${ce.endTime ? ` — ${ce.endTime}` : ""}`,
+        horaInicio: ceHi,
         subtitle: `${lead.name}${lead.company ? ` · ${lead.company}` : ""}`,
         owner: lead.owner || "Equipe",
         statusLabel: "Reunião CRM",
@@ -406,6 +414,20 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
   const selectedDayEvents = eventsByDate.get(selectedDateIso) || [];
   const selectedDayOthers = othersByDate.get(selectedDateIso) || [];
 
+  const dayEventHours = useMemo(() => {
+    const counts = new Map<string, number>();
+    selectedDayEvents.forEach((ev) => {
+      if (!ev.horaInicio) return;
+      counts.set(ev.horaInicio, (counts.get(ev.horaInicio) || 0) + 1);
+    });
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [selectedDayEvents]);
+
+  const filteredDayEvents = useMemo(() => {
+    if (dayHourFilter === "ALL") return selectedDayEvents;
+    return selectedDayEvents.filter((ev) => ev.horaInicio === dayHourFilter);
+  }, [selectedDayEvents, dayHourFilter]);
+
   const selectedDateObj = useMemo(() => {
     try {
       const d = parseISO(`${selectedDateIso}T12:00:00`);
@@ -422,11 +444,13 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
   const handleGoToday = () => {
     setViewMonth(startOfMonth(new Date()));
     setSelectedDateIso(todayIso);
+    setDayHourFilter("ALL");
   };
 
   const handleSelectDay = (day: Date) => {
     const iso = format(day, "yyyy-MM-dd");
     setSelectedDateIso(iso);
+    setDayHourFilter("ALL");
     if (!isSameMonth(day, viewMonth)) {
       setViewMonth(startOfMonth(day));
     }
@@ -1007,12 +1031,12 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
             <>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs text-muted-foreground">
-                  {selectedDayEvents.length} evento(s) em{" "}
+                  {filteredDayEvents.length} evento(s) em{" "}
                   <span className="font-mono tabular-nums font-medium text-foreground">
                     {format(selectedDateObj, "dd/MM/yyyy")}
                   </span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={onOpenBookingsTab}
@@ -1020,6 +1044,15 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
                   >
                     Ver Todos
                   </button>
+                  {onOpenManualBooking && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenManualBooking(selectedDateIso)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-orange-600 hover:bg-orange-500 px-2.5 py-1.5 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Agendar / Encaixe
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onCreateEvent}
@@ -1030,11 +1063,48 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
                 </div>
               </div>
 
-              {selectedDayEvents.length === 0 ? (
+              {dayEventHours.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-muted/20 p-2">
+                  <span className="text-[10px] font-bold uppercase text-muted-foreground inline-flex items-center gap-1 px-1">
+                    <Clock className="h-3 w-3 text-orange-500" /> Hora:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDayHourFilter("ALL")}
+                    className={cn(
+                      "px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer",
+                      dayHourFilter === "ALL"
+                        ? "bg-orange-600 text-white"
+                        : "bg-background border border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    Todos ({selectedDayEvents.length})
+                  </button>
+                  {dayEventHours.map(([hh, count]) => (
+                    <button
+                      key={hh}
+                      type="button"
+                      onClick={() => setDayHourFilter((cur) => (cur === hh ? "ALL" : hh))}
+                      className={cn(
+                        "px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold cursor-pointer tabular-nums",
+                        dayHourFilter === hh
+                          ? "bg-orange-600 text-white"
+                          : "bg-background border border-border text-foreground hover:border-orange-400"
+                      )}
+                    >
+                      {hh} ({count})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {filteredDayEvents.length === 0 ? (
                 <div className="py-12 px-4 text-center rounded-xl border border-dashed border-border bg-muted/10 space-y-1.5">
                   <Calendar className="h-5 w-5 mx-auto text-muted-foreground/60" />
                   <div className="text-xs font-semibold text-foreground">
-                    Nenhum evento agendado nesta data
+                    {dayHourFilter !== "ALL"
+                      ? `Nenhum evento às ${dayHourFilter}`
+                      : "Nenhum evento agendado nesta data"}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
                     Reuniões confirmadas pelo portal público ou CRM aparecem aqui.
@@ -1042,7 +1112,7 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-border rounded-xl border border-border bg-background overflow-hidden">
-                  {selectedDayEvents.map((ev) => {
+                  {filteredDayEvents.map((ev) => {
                     const waHref = ev.whatsapp ? buildWhatsAppLink(ev.whatsapp) : "";
                     return (
                       <div
@@ -1058,9 +1128,19 @@ export const AgendaCalendarView: React.FC<AgendaCalendarViewProps> = ({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-primary tabular-nums">
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono font-bold text-primary tabular-nums">
                               <Clock className="h-3 w-3 shrink-0" />
                               <span>{ev.timeLabel}</span>
+                              {ev.booking?.tipo_atendimento === "ENCAIXE" && (
+                                <span className="rounded border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-sans font-bold uppercase">
+                                  Encaixe Extra
+                                </span>
+                              )}
+                              {ev.booking?.tipo_atendimento === "AVULSO" && (
+                                <span className="rounded border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-300 px-1.5 py-0.5 text-[9px] font-sans font-bold uppercase">
+                                  Avulso
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs font-bold text-foreground mt-0.5 truncate">
                               {ev.title}

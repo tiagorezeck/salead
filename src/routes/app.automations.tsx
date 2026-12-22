@@ -24,6 +24,7 @@ export function AutomationsPage() {
   const [activeTab, setActiveTab] = useState<'ativos' | 'receitas' | 'logs'>('ativos');
   const [showModal, setShowModal] = useState(false);
   const [editingAutomation, setEditingAutomation] = useState<any>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     setLogs(AutomationLogger.getLogs());
@@ -181,9 +182,28 @@ export function AutomationsPage() {
                   <button onClick={() => { setEditingAutomation(a); setShowModal(true); }} className="h-10 w-10 grid place-items-center rounded-xl border border-border hover:bg-muted transition-all cursor-pointer" title="Editar">
                     <Pencil className="h-4 w-4" />
                   </button>
-                  <button onClick={() => { if(confirm("Remover esta automação?")) deleteAutomation(a.id); }} className="h-10 w-10 grid place-items-center rounded-xl border border-border hover:bg-destructive/10 hover:text-destructive transition-all cursor-pointer" title="Excluir">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  {confirmDeleteId === a.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => { deleteAutomation(a.id); setConfirmDeleteId(null); }}
+                        className="h-10 px-3 rounded-xl bg-destructive text-white text-xs font-bold cursor-pointer"
+                      >
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="h-10 px-2.5 rounded-xl border border-border bg-muted text-xs font-bold cursor-pointer"
+                      >
+                        Não
+                      </button>
+                    </div>
+                  ) : (
+                    <button onClick={() => setConfirmDeleteId(a.id)} className="h-10 w-10 grid place-items-center rounded-xl border border-border hover:bg-destructive/10 hover:text-destructive transition-all cursor-pointer" title="Excluir">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
