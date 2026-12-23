@@ -1518,6 +1518,30 @@ function LPPage() {
                               </option>
                             ))}
                         </select>
+                        {linkedAgenda?.slug && (
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[10px] font-mono text-muted-foreground truncate">
+                              /agendar/{linkedAgenda.slug}?lp={lp.slug || lp.id}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const origin = typeof window !== "undefined" ? window.location.origin : "";
+                                const params = new URLSearchParams();
+                                params.set("lp", lp.slug || lp.id);
+                                params.set("origem", lp.name || lp.title || lp.id);
+                                const url = `${origin}/agendar/${encodeURIComponent(linkedAgenda.slug)}?${params.toString()}`;
+                                navigator.clipboard?.writeText(url).catch(() => {});
+                                toast.success("Link do Agenda Ativa copiado!", {
+                                  description: "Os agendamentos feitos por este link serão identificados com a origem desta LP.",
+                                });
+                              }}
+                              className="shrink-0 px-2 py-0.5 rounded-md border border-border bg-card hover:bg-muted text-[10px] font-semibold text-foreground transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Copiar link
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

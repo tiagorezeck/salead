@@ -642,6 +642,7 @@ export function DeepFindSurveyViewer({
         void (async () => {
           try {
             await submitSurveyResponseToDrive({
+              requestId: `srv_${survey.id || "p"}_${Date.now().toString(36)}`,
               surveyId: survey.id || "pesquisa_custom",
               surveyName: survey.name || "Pesquisa",
               leadName: contactInfo.name || targetLead?.name || "",
@@ -657,6 +658,7 @@ export function DeepFindSurveyViewer({
           if (targetLpId || targetLpTitle) {
             try {
               await submitLpLeadToDrive({
+                requestId: `lp_${targetLpId || "p"}_${Date.now().toString(36)}`,
                 landingPageId: targetLpId,
                 landingPageTitle: targetLpTitle || "Landing Page",
                 name: contactInfo.name || targetLead?.name || "",

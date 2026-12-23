@@ -5,7 +5,7 @@ import {
   LayoutDashboard, KanbanSquare, Users, Megaphone, Trophy, Zap, Settings, Bell, Search, Sparkles,
   GitBranch, Timer, BarChart3, CheckSquare, Gauge, X, AlertTriangle, Flame, Plus, BookOpen,
   Package, ChevronRight, ChevronLeft, Menu, UserCog, UserPlus, Target, ClipboardList, Cloud, CloudOff, RefreshCw, MonitorPlay, Activity,
-  Command, Wallet, Maximize2, Minimize2, Sliders, Sun, Moon, FileSpreadsheet, ExternalLink, UserCheck, UserX, Check
+  Command, Wallet, Maximize2, Minimize2, Sliders, Sun, Moon, FileSpreadsheet, ExternalLink, UserCheck, UserX, Check, CalendarDays
 } from "lucide-react";
 import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from "react";
 import type { ReactNode } from "react";
@@ -707,6 +707,7 @@ const NAV: { to: string; label: string; icon: typeof LayoutDashboard; section?: 
   // Operação
   { to: "/app/crm", label: "CRM Pipeline", icon: KanbanSquare, section: "Operação" },
   { to: "/app/tasks", label: "Minha Agenda", icon: CheckSquare },
+  { to: "/agenda-ativa", label: "Agenda Ativa", icon: CalendarDays },
 
   // Cadastros
   { to: "/app/users", label: "Time", icon: UserCog, section: "Cadastros" },

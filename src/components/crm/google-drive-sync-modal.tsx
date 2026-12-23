@@ -31,8 +31,12 @@ import {
   Lock,
   Eye,
   EyeOff,
-  Trash2
+  Trash2,
+  Inbox,
+  Building2,
 } from "lucide-react";
+import { DriveInboxOfflinePanel } from "./DriveInboxOfflinePanel";
+import { DriveShardsPanel } from "./DriveShardsPanel";
 import {
   getDriveConfig,
   saveDriveConfig,
@@ -81,7 +85,7 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
   
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
-  const [activeTab, setActiveTab] = useState<"connection" | "checkpoints" | "script">("connection");
+  const [activeTab, setActiveTab] = useState<"connection" | "inbox" | "shards" | "checkpoints" | "script">("connection");
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResettingSystem, setIsResettingSystem] = useState(false);
   const [confirmRestoreFile, setConfirmRestoreFile] = useState<string | null>(null);
@@ -537,11 +541,11 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-border px-4 sm:px-6 gap-2 bg-muted/10">
+        <div className="flex border-b border-border px-4 sm:px-6 gap-1 bg-muted/10 overflow-x-auto">
           <button
             onClick={() => setActiveTab("connection")}
             className={cn(
-              "px-4 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer",
+              "px-3.5 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0",
               activeTab === "connection"
                 ? "border-primary text-primary"
                 : "border-transparent text-muted-foreground hover:text-foreground"
@@ -550,9 +554,31 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
             <Cloud className="h-3.5 w-3.5" /> Conexão & Painel
           </button>
           <button
+            onClick={() => setActiveTab("inbox")}
+            className={cn(
+              "px-3.5 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0",
+              activeTab === "inbox"
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Inbox className="h-3.5 w-3.5" /> Inbox & Offline
+          </button>
+          <button
+            onClick={() => setActiveTab("shards")}
+            className={cn(
+              "px-3.5 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0",
+              activeTab === "shards"
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Building2 className="h-3.5 w-3.5" /> Sharding (Empresas)
+          </button>
+          <button
             onClick={() => setActiveTab("checkpoints")}
             className={cn(
-              "px-4 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer",
+              "px-3.5 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0",
               activeTab === "checkpoints"
                 ? "border-primary text-primary"
                 : "border-transparent text-muted-foreground hover:text-foreground"
@@ -563,7 +589,7 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
           <button
             onClick={() => setActiveTab("script")}
             className={cn(
-              "px-4 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer",
+              "px-3.5 py-3 text-xs font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0",
               activeTab === "script"
                 ? "border-primary text-primary"
                 : "border-transparent text-muted-foreground hover:text-foreground"
@@ -1132,13 +1158,17 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
             </div>
           )}
 
+          {activeTab === "inbox" && <DriveInboxOfflinePanel />}
+
+          {activeTab === "shards" && <DriveShardsPanel />}
+
           {activeTab === "script" && (
             <div className="space-y-5">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-bold text-sm text-foreground">Instruções do Google Apps Script</h3>
                   <p className="text-xs text-muted-foreground">
-                    Copie este código e cole no seu projeto do Google Apps Script para criar o banco em nuvem.
+                    Copie este código e cole no seu projeto do Google Apps Script para ativar o motor v4.0 (Inbox sem lock + Consolidador em lote).
                   </p>
                 </div>
                 <button
@@ -1174,10 +1204,10 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
 
               <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
                 <span className="flex items-center gap-1.5 font-bold text-foreground">
-                  <Code className="h-3.5 w-3.5 text-primary" /> Código do Motor Google Apps Script (Code.gs)
+                  <Code className="h-3.5 w-3.5 text-primary" /> Código do Motor Google Apps Script (Code.gs v4.0)
                 </span>
                 <span className="text-[10px] font-mono font-bold bg-primary/10 text-primary px-2 py-0.5 rounded border border-primary/20">
-                  720+ linhas • Motor Completo & Multitabelas
+                  Inbox Sem Lock + Lote setValues + Idempotência
                 </span>
               </div>
 

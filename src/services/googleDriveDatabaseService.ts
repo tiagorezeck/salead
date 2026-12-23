@@ -10,6 +10,13 @@ import {
   setGlobalGasConfig,
 } from "@/config/gasConfig";
 import { parseShortLpToken } from "@/lib/lp-short-links";
+import {
+  enqueueOfflineRequest,
+  flushOfflineQueue,
+  generateRequestId,
+  initOfflineQueueAutoFlush,
+  type FlushResult,
+} from "./offlineSyncQueue";
 
 export interface DriveConfig {
   webappUrl: string;
@@ -75,12 +82,13 @@ let detectedGasVersion: string | null = null;
 
 export const getDetectedGasVersion = (): string | null => detectedGasVersion;
 export const isGasDeploymentOutdated = (): boolean =>
-  Boolean(detectedGasVersion !== null && !detectedGasVersion.startsWith("3.5"));
+  Boolean(detectedGasVersion !== null && !detectedGasVersion.startsWith("4."));
 
 const GET_ACTIONS = new Set([
   "ping",
   "test",
   "CHECK_DRIVE_STATE",
+  "INBOX_STATUS",
   "get",
   "GET_DATABASE",
   "LOAD_DATABASE",
@@ -1308,7 +1316,9 @@ export const submitLpLeadToDrive = async (leadData: {
   customFields?: any;
   submittedAt?: string;
   isTest?: boolean;
+  requestId?: string;
 }): Promise<any> => {
+  const reqId = leadData.requestId || generateRequestId("lp");
   let config = getDriveConfig();
   if (!config.webappUrl) {
     config = await initializeSharedDriveConfig();
@@ -1316,29 +1326,52 @@ export const submitLpLeadToDrive = async (leadData: {
   const cleanUrl = cleanWebAppUrl(
     config.webappUrl || getGlobalGasConfig().WEBAPP_URL
   );
-  if (!cleanUrl) return null;
-
-  try {
-    return await executeDriveRequest({
-      targetUrl: cleanUrl,
-      action: "SUBMIT_LP_LEAD",
+  const reqPayload = {
+    action: "SUBMIT_LP_LEAD",
+    requestId: reqId,
+    lead: {
+      ...leadData,
+      isTest: leadData.isTest || false,
+    },
+    data: {
+      requestId: reqId,
       lead: {
         ...leadData,
         isTest: leadData.isTest || false,
       },
-      data: {
-        lead: {
-          ...leadData,
-          isTest: leadData.isTest || false,
-        },
-        isTest: leadData.isTest || false,
-        timestamp: new Date().toISOString(),
-      },
       isTest: leadData.isTest || false,
+      timestamp: new Date().toISOString(),
+    },
+    isTest: leadData.isTest || false,
+  };
+  if (!cleanUrl) {
+    await enqueueOfflineRequest({
+      action: "SUBMIT_LP_LEAD",
+      label: `Lead LP: ${leadData.name || "Sem nome"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      lastError: "URL do Apps Script ainda não configurada.",
     });
-  } catch (err) {
-    console.warn("Aviso ao enviar lead para Google Drive:", err);
-    return null;
+    return { queuedOffline: true, requestId: reqId };
+  }
+
+  try {
+    return await executeDriveRequest({
+      targetUrl: cleanUrl,
+      ...reqPayload,
+    });
+  } catch (err: any) {
+    console.warn("Lead salvo na fila offline (IndexedDB) para reenvio automático:", err);
+    await enqueueOfflineRequest({
+      action: "SUBMIT_LP_LEAD",
+      label: `Lead LP: ${leadData.name || "Sem nome"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      targetUrl: cleanUrl,
+      apiToken: config.apiToken,
+      lastError: String(err?.message || "Falha de conexão"),
+    });
+    return { queuedOffline: true, requestId: reqId };
   }
 };
 
@@ -1353,7 +1386,9 @@ export const submitSurveyResponseToDrive = async (surveyData: {
   temperature?: string;
   answers: Record<string, any>;
   questions?: Array<{ id: string; question: string }>;
+  requestId?: string;
 }): Promise<any> => {
+  const reqId = surveyData.requestId || generateRequestId("srv");
   let config = getDriveConfig();
   if (!config.webappUrl) {
     config = await initializeSharedDriveConfig();
@@ -1361,21 +1396,44 @@ export const submitSurveyResponseToDrive = async (surveyData: {
   const cleanUrl = cleanWebAppUrl(
     config.webappUrl || getGlobalGasConfig().WEBAPP_URL
   );
-  if (!cleanUrl) return null;
+  const reqPayload = {
+    action: "SUBMIT_SURVEY_RESPONSE",
+    requestId: reqId,
+    surveyResponse: surveyData,
+    data: {
+      requestId: reqId,
+      surveyResponse: surveyData,
+      timestamp: new Date().toISOString(),
+    },
+  };
+  if (!cleanUrl) {
+    await enqueueOfflineRequest({
+      action: "SUBMIT_SURVEY_RESPONSE",
+      label: `Pesquisa: ${surveyData.surveyName || "Sem nome"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      lastError: "URL do Apps Script ainda não configurada.",
+    });
+    return { queuedOffline: true, requestId: reqId };
+  }
 
   try {
     return await executeDriveRequest({
       targetUrl: cleanUrl,
-      action: "SUBMIT_SURVEY_RESPONSE",
-      surveyResponse: surveyData,
-      data: {
-        surveyResponse: surveyData,
-        timestamp: new Date().toISOString(),
-      },
+      ...reqPayload,
     });
-  } catch (err) {
-    console.warn("Aviso ao enviar resposta de pesquisa para Google Drive:", err);
-    return null;
+  } catch (err: any) {
+    console.warn("Pesquisa salva na fila offline (IndexedDB) para reenvio automático:", err);
+    await enqueueOfflineRequest({
+      action: "SUBMIT_SURVEY_RESPONSE",
+      label: `Pesquisa: ${surveyData.surveyName || "Sem nome"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      targetUrl: cleanUrl,
+      apiToken: config.apiToken,
+      lastError: String(err?.message || "Falha de conexão"),
+    });
+    return { queuedOffline: true, requestId: reqId };
   }
 };
 
@@ -1724,4 +1782,156 @@ export const resetSystemInDrive = async (
     version: res.version,
   };
 };
+
+// =========================================================================
+// MOTOR INBOX v4.0 + FILA PERSISTENTE INDEXEDDB + CONSOLIDADOR EM LOTE
+// =========================================================================
+
+export interface InboxQueueStatusResult {
+  status: string;
+  pending: number;
+  processed: number;
+  errors: number;
+  triggerActive: boolean;
+  checkedAt?: string;
+}
+
+export const submitBookingToInboxDrive = async (
+  booking: Record<string, any>,
+  requestId?: string
+): Promise<any> => {
+  const reqId = requestId || generateRequestId("bk");
+  let config = getDriveConfig();
+  if (!config.webappUrl) {
+    config = await initializeSharedDriveConfig();
+  }
+  const cleanUrl = cleanWebAppUrl(
+    config.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  const reqPayload = {
+    action: "BOOKING_CREATE",
+    requestId: reqId,
+    booking,
+    data: { requestId: reqId, booking },
+  };
+  if (!cleanUrl) {
+    await enqueueOfflineRequest({
+      action: "BOOKING_CREATE",
+      label: `Agendamento: ${booking.evento_nome || booking.protocolo || "Novo"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      lastError: "URL do Apps Script ainda não configurada.",
+    });
+    return { queuedOffline: true, requestId: reqId };
+  }
+  try {
+    return await executeDriveRequest({ targetUrl: cleanUrl, ...reqPayload });
+  } catch (err: any) {
+    await enqueueOfflineRequest({
+      action: "BOOKING_CREATE",
+      label: `Agendamento: ${booking.evento_nome || booking.protocolo || "Novo"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      targetUrl: cleanUrl,
+      apiToken: config.apiToken,
+      lastError: String(err?.message || "Falha de conexão"),
+    });
+    return { queuedOffline: true, requestId: reqId };
+  }
+};
+
+export const getInboxStatus = async (override?: {
+  targetUrl?: string;
+  apiToken?: string;
+}): Promise<InboxQueueStatusResult | null> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    override?.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) return null;
+  try {
+    const res = await executeDriveRequest({
+      targetUrl: cleanUrl,
+      apiToken: override?.apiToken ?? cfg.apiToken,
+      action: "INBOX_STATUS",
+    });
+    if (!res || res.status === "error") return null;
+    return {
+      status: res.status || "success",
+      pending: Number(res.pending) || 0,
+      processed: Number(res.processed) || 0,
+      errors: Number(res.errors) || 0,
+      triggerActive: Boolean(res.triggerActive),
+      checkedAt: res.checkedAt,
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const processInboxNow = async (
+  maxItems = 100,
+  override?: { targetUrl?: string; apiToken?: string }
+): Promise<any> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    override?.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) {
+    throw new Error("Configure a URL do Google Apps Script antes de consolidar o Inbox.");
+  }
+  return await executeDriveRequest({
+    targetUrl: cleanUrl,
+    apiToken: override?.apiToken ?? cfg.apiToken,
+    action: "PROCESS_INBOX_NOW",
+    maxItems,
+    timeoutMs: 55000,
+  });
+};
+
+export const setupInboxTrigger = async (override?: {
+  targetUrl?: string;
+  apiToken?: string;
+}): Promise<any> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    override?.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) {
+    throw new Error("Configure a URL do Google Apps Script antes de ativar o gatilho.");
+  }
+  return await executeDriveRequest({
+    targetUrl: cleanUrl,
+    apiToken: override?.apiToken ?? cfg.apiToken,
+    action: "SETUP_INBOX_TRIGGER",
+  });
+};
+
+const sendQueuedOfflineItem = async (item: {
+  id: string;
+  payload: Record<string, any>;
+  targetUrl?: string;
+  apiToken?: string;
+}): Promise<boolean> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    item.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) return false;
+  const res = await executeDriveRequest({
+    targetUrl: cleanUrl,
+    apiToken: item.apiToken ?? cfg.apiToken,
+    ...item.payload,
+  });
+  return Boolean(res && res.status !== "error" && res.status !== "busy");
+};
+
+export const flushOfflineDriveQueue = async (): Promise<FlushResult> => {
+  return await flushOfflineQueue(sendQueuedOfflineItem);
+};
+
+if (typeof window !== "undefined") {
+  initOfflineQueueAutoFlush(sendQueuedOfflineItem);
+}
+
 

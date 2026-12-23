@@ -24,6 +24,9 @@ const ROOT_FOLDER_NAME = "SALEAD";
 const DATA_FOLDER_NAME = "AppDatabase_Data";
 const BACKUP_FOLDER_NAME = "Backups";
 const MEDIA_FOLDER_NAME = "Midia";
+const INBOX_FOLDER_NAME = "Inbox";
+const INBOX_DONE_FOLDER_NAME = "Processados";
+const INBOX_ERROR_FOLDER_NAME = "Erros";
 const SPREADSHEET_BASE_NAME = "APP_DATABASE_SHEETS";
 const DEFAULT_SPREADSHEET_ID = "";
 const ROOT_FILE_NAME = "database_root.json";
@@ -35,6 +38,8 @@ const CACHE_CHUNK_PREFIX = "SALEAD_DB_C_V3_";
 const LP_CACHE_PREFIX = "SALEAD_LP_V3_";
 const SURVEY_CACHE_PREFIX = "SALEAD_SRV_V3_";
 const LP_INDEX_CACHE_KEY = "SALEAD_LP_INDEX_V3";
+const INBOX_IDEMP_PREFIX = "SALEAD_IDEMP_V4_";
+const INBOX_MAX_BATCH = 100;
 const CHUNK_CHAR_SIZE = 65000;
 const MAX_CHUNKS = 45;
 const CACHE_TTL_SECONDS = 1800; // 30 minutos para DB completo
@@ -106,6 +111,11 @@ function doGet(e) {
     var folders = getSaleadFolders();
     var folder = folders.data;
 
+    // 0.9 STATUS DA FILA INBOX (RÁPIDO, SEM LOCK)
+    if (action === "INBOX_STATUS") {
+      return jsonResponse(getInboxQueueStatus(folders));
+    }
+
     // 1. PING / TESTE DE CONEXÃO & INSPEÇÃO DE DADOS EXISTENTES
     if (action === "ping" || action === "test" || action === "CHECK_DRIVE_STATE") {
       var ss = getOrCreateSpreadsheet(folder);
@@ -114,6 +124,7 @@ function doGet(e) {
       var exportUrl = "https://docs.google.com/spreadsheets/d/" + ss.getId() + "/export?format=xlsx";
       var scriptSecret = PropertiesService.getScriptProperties().getProperty("API_SECRET") || "";
       var driveState = inspectDriveDataState(folder, ss);
+      var inboxInfo = getInboxQueueStatus(folders);
 
       return jsonResponse({
         status: "success",
@@ -131,7 +142,9 @@ function doGet(e) {
         cacheEnabled: true,
         chunkedCacheEnabled: true,
         lockEnabled: true,
-        version: "3.5-ResetAndFullSheets",
+        inboxEnabled: true,
+        inboxStatus: inboxInfo,
+        version: "4.0-InboxBatchEngine",
         timestamp: new Date().getTime(),
         message: driveState.hasExistingData
           ? ("Conexão ativa! Encontrados " + driveState.dataSummary.totalRecords + " registros na planilha/Drive (" + ss.getName() + ").")
@@ -341,7 +354,26 @@ function doPost(e) {
     }, 401);
   }
 
-  // 2. Lock Service Universal com Timeout Seguro (30s)
+  var preAction = String(payload.action || "save");
+
+  // 1.5 ROTAS ULTRA-RÁPIDAS SEM LOCKSERVICE (PADRÃO CAIXA DE ENTRADA / INBOX)
+  // Suporta 100-500+ envios simultâneos sem fila e sem erro 429:
+  // criar arquivo único no Drive nunca sobrescreve o arquivo de outro usuário!
+  if (preAction === "INBOX_STATUS") {
+    return jsonResponse(getInboxQueueStatus(getSaleadFolders()));
+  }
+
+  if (
+    preAction === "FAST_INGEST" ||
+    preAction === "BOOKING_CREATE" ||
+    preAction === "FAST_INGEST_BOOKING" ||
+    (preAction === "SUBMIT_LP_LEAD" && payload.fastIngest !== false) ||
+    (preAction === "SUBMIT_SURVEY_RESPONSE" && payload.fastIngest !== false)
+  ) {
+    return handleFastInboxIngest(preAction, payload);
+  }
+
+  // 2. Lock Service Universal com Timeout Seguro (30s) apenas para consolidação/admin
   var lock = LockService.getScriptLock();
   var hasLock = false;
   try {
@@ -363,6 +395,26 @@ function doPost(e) {
     var folders = getSaleadFolders();
     var folder = folders.data;
     var spreadsheet = getOrCreateSpreadsheet(folder);
+
+    // 2.1 CONSOLIDAR INBOX AGORA (SOB LOCK)
+    if (action === "PROCESS_INBOX_NOW") {
+      var batchLimit = Math.min(200, Math.max(10, Number(payload.maxItems) || INBOX_MAX_BATCH));
+      var consolidated = consolidateInboxBatchInternal(folders, spreadsheet, batchLimit);
+      return jsonResponse(consolidated);
+    }
+
+    // 2.2 ATIVAR GATILHO AUTOMÁTICO DO CONSOLIDADOR (1 MINUTO)
+    if (action === "SETUP_INBOX_TRIGGER") {
+      var trigRes = setupInboxConsolidatorTrigger();
+      return jsonResponse({
+        status: "success",
+        triggerConfigured: trigRes.created || trigRes.alreadyExists,
+        alreadyExists: trigRes.alreadyExists,
+        message: trigRes.alreadyExists
+          ? "Gatilho automático do Inbox já está ativo (executa a cada 1 minuto)."
+          : "Gatilho automático do Inbox ativado com sucesso (executa a cada 1 minuto)."
+      });
+    }
 
     // =========================================================================
     // CONFIGURAR OU ATUALIZAR CHAVE DE SEGURANÇA (API SECRET)
@@ -1242,9 +1294,12 @@ function doPost(e) {
     mergedData.ultimoBackup = new Date().toISOString();
 
     var serializedSaved = writeDatabaseRootObject(folder, mergedData);
-    syncDataToGoogleSheets(spreadsheet, mergedData);
+    var skipFullSheets = (payload.skipFullSheets === true || payload.deltaOnly === true);
+    if (!skipFullSheets) {
+      syncDataToGoogleSheets(spreadsheet, mergedData);
+    }
     putToChunkedCache(serializedSaved, CACHE_TTL_SECONDS);
-    if (Array.isArray(mergedData.landingPages)) {
+    if (!skipFullSheets && Array.isArray(mergedData.landingPages)) {
       invalidateLpCache(mergedData.landingPages);
       pruneLpFolderToIds(folder, mergedData.landingPages);
       for (var lpci = 0; lpci < mergedData.landingPages.length; lpci++) {
@@ -1258,7 +1313,7 @@ function doPost(e) {
         }
       }
     }
-    if (Array.isArray(mergedData.surveys)) {
+    if (!skipFullSheets && Array.isArray(mergedData.surveys)) {
       for (var srvi = 0; srvi < mergedData.surveys.length; srvi++) {
         var curSaveSrv = mergedData.surveys[srvi];
         if (curSaveSrv && curSaveSrv.id) {
@@ -3774,12 +3829,302 @@ function getSaleadFolders() {
   var dataFolder = getCachedFolderByProp("SALEAD_PROP_DATA_ID", DATA_FOLDER_NAME, rootFolder);
   var backupFolder = getCachedFolderByProp("SALEAD_PROP_BACKUP_ID", BACKUP_FOLDER_NAME, rootFolder);
   var mediaFolder = getCachedFolderByProp("SALEAD_PROP_MEDIA_ID", MEDIA_FOLDER_NAME, rootFolder);
+  var inboxFolder = getCachedFolderByProp("SALEAD_PROP_INBOX_ID", INBOX_FOLDER_NAME, rootFolder);
+  var processedFolder = getCachedFolderByProp("SALEAD_PROP_INBOX_DONE_ID", INBOX_DONE_FOLDER_NAME, inboxFolder);
+  var errorsFolder = getCachedFolderByProp("SALEAD_PROP_INBOX_ERR_ID", INBOX_ERROR_FOLDER_NAME, inboxFolder);
   return {
     root: rootFolder,
     data: dataFolder,
     backup: backupFolder,
-    media: mediaFolder
+    media: mediaFolder,
+    inbox: inboxFolder,
+    processed: processedFolder,
+    errors: errorsFolder
   };
+}
+
+// =========================================================================
+// MOTOR v4.0: INBOX SEM LOCK + CONSOLIDADOR EM LOTE (ESCALA 100-500+ SIMULTÂNEOS)
+// =========================================================================
+function countFilesInFolderFast(folder, limit) {
+  var cap = limit || 500;
+  var count = 0;
+  try {
+    var iter = folder.getFiles();
+    while (iter.hasNext() && count < cap) {
+      iter.next();
+      count++;
+    }
+  } catch (e) {}
+  return count;
+}
+
+function getInboxQueueStatus(folders) {
+  var pending = countFilesInFolderFast(folders.inbox, 500);
+  var processed = countFilesInFolderFast(folders.processed, 500);
+  var errors = countFilesInFolderFast(folders.errors, 500);
+  var hasTrigger = false;
+  try {
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === "consolidateInboxBatchTrigger") {
+        hasTrigger = true;
+        break;
+      }
+    }
+  } catch (eT) {}
+  return {
+    status: "success",
+    pending: pending,
+    processed: processed,
+    errors: errors,
+    triggerActive: hasTrigger,
+    checkedAt: new Date().toISOString()
+  };
+}
+
+function handleFastInboxIngest(action, payload) {
+  try {
+    var reqId = String(payload.requestId || (payload.data && payload.data.requestId) || ("req_" + Utilities.getUuid().slice(0, 12)));
+    var cache = CacheService.getScriptCache();
+    var idempKey = INBOX_IDEMP_PREFIX + reqId.slice(0, 80);
+
+    try {
+      var prevCached = cache.get(idempKey);
+      if (prevCached) {
+        return ContentService.createTextOutput(prevCached).setMimeType(ContentService.MimeType.JSON);
+      }
+    } catch (ePrev) {}
+
+    var folders = getSaleadFolders();
+    var nowIso = new Date().toISOString();
+    var safeAction = action.replace(/[^A-Z0-9_]/g, "");
+    var safeReq = reqId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+    var fileName = safeAction + "_" + new Date().getTime() + "_" + safeReq + ".json";
+
+    var envelope = {
+      requestId: reqId,
+      action: action,
+      receivedAt: nowIso,
+      isTest: Boolean(payload.isTest === true || (payload.lead && payload.lead.isTest === true)),
+      lead: payload.lead || (payload.data && payload.data.lead) || null,
+      surveyResponse: payload.surveyResponse || payload.response || (payload.data && payload.data.surveyResponse) || null,
+      booking: payload.booking || (payload.data && payload.data.booking) || null,
+      data: payload.data || null
+    };
+
+    folders.inbox.createFile(fileName, JSON.stringify(envelope), MimeType.PLAIN_TEXT);
+
+    var responseObj = {
+      success: true,
+      status: "success",
+      statusCode: 200,
+      queued: true,
+      mode: "inbox_lock_free",
+      requestId: reqId,
+      inboxFile: fileName,
+      receivedAt: nowIso,
+      message: "Registro recebido com segurança na Caixa de Entrada (Inbox) sem fila!"
+    };
+    var respStr = JSON.stringify(responseObj);
+    try { cache.put(idempKey, respStr, 21600); } catch (ePut) {}
+    return ContentService.createTextOutput(respStr).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return jsonResponse({ status: "error", statusCode: 500, message: "Erro ao gravar no Inbox: " + err.toString() }, 500);
+  }
+}
+
+function appendRowsBatchFast(spreadsheet, sheetName, headers, rows) {
+  if (!rows || rows.length === 0) return;
+  var sheet = getOrCreateSheet(spreadsheet, sheetName, headers);
+  var startRow = Math.max(2, sheet.getLastRow() + 1);
+  sheet.getRange(startRow, 1, rows.length, headers.length).setValues(rows);
+}
+
+function moveFileToFolderSafe(file, targetFolder, sourceFolder) {
+  try {
+    file.moveTo(targetFolder);
+  } catch (eMove) {
+    try {
+      targetFolder.addFile(file);
+      sourceFolder.removeFile(file);
+    } catch (eFallback) {}
+  }
+}
+
+function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
+  var cap = maxItems || INBOX_MAX_BATCH;
+  var iter = folders.inbox.getFiles();
+  var files = [];
+  while (iter.hasNext() && files.length < cap) {
+    files.push(iter.next());
+  }
+
+  if (files.length === 0) {
+    return {
+      status: "success",
+      processed: 0,
+      skippedDuplicates: 0,
+      errors: 0,
+      remainingInbox: 0,
+      message: "Inbox vazio — nada pendente para consolidar."
+    };
+  }
+
+  var dbObj = readDatabaseRootRaw(folders.data) || {};
+  if (!Array.isArray(dbObj.leads)) dbObj.leads = [];
+  if (!Array.isArray(dbObj.surveyResponses)) dbObj.surveyResponses = [];
+  if (!Array.isArray(dbObj.agendaBookings)) dbObj.agendaBookings = [];
+  if (!Array.isArray(dbObj.processedRequestIds)) dbObj.processedRequestIds = [];
+
+  var seenReq = {};
+  for (var sIdx = 0; sIdx < dbObj.processedRequestIds.length; sIdx++) {
+    seenReq[dbObj.processedRequestIds[sIdx]] = true;
+  }
+
+  var lpRows = [];
+  var lpTestRows = [];
+  var mainLeadRows = [];
+  var surveyRows = [];
+  var bookingRows = [];
+  var processedFiles = [];
+  var skippedDuplicates = 0;
+  var errorCount = 0;
+  var nowIso = new Date().toISOString();
+  var nowFmt = formatDate(new Date());
+
+  for (var i = 0; i < files.length; i++) {
+    var f = files[i];
+    try {
+      var raw = f.getBlob().getDataAsString();
+      var env = JSON.parse(raw);
+      var reqId = String(env.requestId || "");
+      if (reqId && seenReq[reqId]) {
+        skippedDuplicates++;
+        processedFiles.push(f);
+        continue;
+      }
+
+      var act = String(env.action || "");
+      if (act === "SUBMIT_LP_LEAD" && env.lead) {
+        var ld = env.lead;
+        var leadId = ld.id || ("lead_" + Utilities.getUuid());
+        var lpTitle = ld.landingPageTitle || ld.pageTitle || "Landing Page";
+        var lpId = ld.landingPageId || ld.pageId || "";
+        var utm = ld.utm || ld.utms || {};
+        var ansStr = typeof ld.answers === "object" ? JSON.stringify(ld.answers) : String(ld.answers || "");
+        if (env.isTest || ld.isTest) {
+          lpTestRows.push([nowFmt, leadId, lpTitle, lpId, ld.name || "", ld.whatsapp || "", ld.email || "", ld.company || "", ld.source || "Landing Page (Teste)", utm.utm_source || utm.source || "", utm.utm_medium || utm.medium || "", utm.utm_campaign || utm.campaign || "", ansStr, "Lead de Teste"]);
+        } else {
+          lpRows.push([nowFmt, leadId, lpTitle, lpId, ld.name || "", ld.whatsapp || "", ld.email || "", ld.company || "", ld.source || "Landing Page", utm.utm_source || utm.source || "", utm.utm_medium || utm.medium || "", utm.utm_campaign || utm.campaign || "", ansStr, "Novo Lead"]);
+          mainLeadRows.push([leadId, ld.name || "", ld.company || "", ld.email || "", ld.whatsapp || "", Number(ld.value || 0), ld.stage || "Leads", ld.owner || "", ld.temperature || "Quente", ld.source || ("LP: " + lpTitle), Number(ld.score || 85), "LP, " + lpTitle, nowIso, "Capturado via Inbox LP: " + lpTitle, ld.pipelineId || "prospection", ""]);
+          var exLeadIdx = dbObj.leads.findIndex(function(item) { return item && item.id === leadId; });
+          var leadRec = {
+            id: leadId,
+            name: ld.name || "Lead Capturado",
+            company: ld.company || "",
+            email: ld.email || "",
+            whatsapp: ld.whatsapp || "",
+            value: Number(ld.value || 0),
+            stage: ld.stage || "Leads",
+            owner: ld.owner || "Inbound LP",
+            pipelineId: ld.pipelineId || "prospection",
+            source: ld.source || ("LP: " + lpTitle),
+            classification: "Lead",
+            temperature: ld.temperature || "Quente",
+            landingPage: lpTitle,
+            landingPageId: lpId,
+            tags: Array.isArray(ld.tags) ? ld.tags : ["inbound", "landing-page"],
+            score: Number(ld.score || 85),
+            quizAnswers: ld.answers || {},
+            utms: utm,
+            createdAt: ld.submittedAt || nowIso
+          };
+          if (exLeadIdx >= 0) dbObj.leads[exLeadIdx] = Object.assign({}, dbObj.leads[exLeadIdx], leadRec);
+          else dbObj.leads.unshift(leadRec);
+        }
+      } else if (act === "SUBMIT_SURVEY_RESPONSE" && env.surveyResponse) {
+        var sr = env.surveyResponse;
+        var respId = sr.id || ("resp_" + Utilities.getUuid());
+        var srvName = sr.surveyName || "Pesquisa";
+        var srvId = sr.surveyId || "pesquisa_geral";
+        surveyRows.push([nowFmt, respId, srvName, srvId, sr.leadName || "", sr.leadWhatsapp || "", sr.leadEmail || "", sr.leadCompany || "", sr.score || 0, sr.temperature || "Morno", JSON.stringify(sr.answers || {})]);
+        dbObj.surveyResponses.unshift(Object.assign({ id: respId, createdAt: nowIso }, sr));
+      } else if ((act === "BOOKING_CREATE" || act === "FAST_INGEST_BOOKING") && env.booking) {
+        var bk = env.booking;
+        var bkId = bk.id_agendamento || ("AGD_" + Utilities.getUuid().slice(0, 8));
+        bookingRows.push([nowFmt, bkId, bk.protocolo || "", bk.evento_nome || "", bk.lead_nome || "", bk.lead_whatsapp || "", bk.lead_email || "", bk.data_agendamento || "", bk.hora_inicio || "", bk.hora_fim || "", bk.status || "CONFIRMADO", bk.origem || "PUBLICO"]);
+        var exBkIdx = dbObj.agendaBookings.findIndex(function(b) { return b && (b.id_agendamento === bkId || (bk.protocolo && b.protocolo === bk.protocolo)); });
+        if (exBkIdx >= 0) dbObj.agendaBookings[exBkIdx] = Object.assign({}, dbObj.agendaBookings[exBkIdx], bk);
+        else dbObj.agendaBookings.unshift(bk);
+      }
+
+      if (reqId) {
+        seenReq[reqId] = true;
+        dbObj.processedRequestIds.push(reqId);
+      }
+      processedFiles.push(f);
+    } catch (eFile) {
+      errorCount++;
+      moveFileToFolderSafe(f, folders.errors, folders.inbox);
+    }
+  }
+
+  // Escrita em LOTE no Google Sheets (1 chamada setValues por aba!)
+  appendRowsBatchFast(spreadsheet, "leadtest", ["Data / Hora", "ID Lead", "Landing Page (Título)", "ID Landing Page", "Nome", "WhatsApp", "E-mail", "Empresa", "Origem", "UTM Source", "UTM Medium", "UTM Campaign", "Respostas / Quiz", "Status"], lpTestRows);
+  appendRowsBatchFast(spreadsheet, "Leads_LandingPages", ["Data / Hora", "ID Lead", "Landing Page (Título)", "ID Landing Page", "Nome", "WhatsApp", "E-mail", "Empresa", "Origem", "UTM Source", "UTM Medium", "UTM Campaign", "Respostas / Quiz", "Status"], lpRows);
+  appendRowsBatchFast(spreadsheet, "Leads", ["ID", "Nome", "Empresa", "Email", "WhatsApp", "Valor", "Fase / Etapa", "Responsável", "Temperatura", "Origem", "Score", "Tags", "Data Cadastro", "Última Interação", "ID Pipeline", "Data Movimentação"], mainLeadRows);
+  appendRowsBatchFast(spreadsheet, "Respostas_Gerais", ["Data / Hora", "ID Resposta", "Pesquisa (Nome)", "ID Pesquisa", "Nome Participante", "WhatsApp", "E-mail", "Empresa", "Score", "Temperatura", "Respostas Completas"], surveyRows);
+  appendRowsBatchFast(spreadsheet, "Agenda_Agendamentos", ["Data / Hora", "ID Agendamento", "Protocolo", "Evento", "Lead", "WhatsApp", "E-mail", "Data", "Início", "Fim", "Status", "Origem"], bookingRows);
+
+  // Mantém janela móvel das últimas 1000 chaves de idempotência
+  if (dbObj.processedRequestIds.length > 1000) {
+    dbObj.processedRequestIds = dbObj.processedRequestIds.slice(dbObj.processedRequestIds.length - 1000);
+  }
+
+  dbObj.revision = (Number(dbObj.revision) || 0) + 1;
+  dbObj.ultimoBackup = nowIso;
+  var serializedConsolidated = writeDatabaseRootObject(folders.data, dbObj);
+  putToChunkedCache(serializedConsolidated, CACHE_TTL_SECONDS);
+
+  for (var m = 0; m < processedFiles.length; m++) {
+    moveFileToFolderSafe(processedFiles[m], folders.processed, folders.inbox);
+  }
+
+  var remainingInbox = countFilesInFolderFast(folders.inbox, 500);
+  return {
+    status: "success",
+    processed: processedFiles.length - skippedDuplicates,
+    skippedDuplicates: skippedDuplicates,
+    errors: errorCount,
+    remainingInbox: remainingInbox,
+    revision: dbObj.revision,
+    message: "Lote consolidado com sucesso! " + (processedFiles.length - skippedDuplicates) + " registro(s) processado(s)."
+  };
+}
+
+function consolidateInboxBatchTrigger() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    var folders = getSaleadFolders();
+    var ss = getOrCreateSpreadsheet(folders.data);
+    consolidateInboxBatchInternal(folders, ss, INBOX_MAX_BATCH);
+  } catch (eTrig) {}
+  finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+
+function setupInboxConsolidatorTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "consolidateInboxBatchTrigger") {
+      return { alreadyExists: true, created: false };
+    }
+  }
+  ScriptApp.newTrigger("consolidateInboxBatchTrigger").timeBased().everyMinutes(1).create();
+  return { alreadyExists: false, created: true };
 }
 
 function runDailyBackup() {

@@ -313,6 +313,25 @@ export const DEFAULT_PIPELINES: Pipeline[] = [
       { id: "cx_3", name: "Tratativa", order: 3, type: "NORMAL", color: "primary", active: true },
       { id: "cx_4", name: "Resolvido", order: 4, type: "CONCLUIDO", color: "success", active: true }
     ]
+  },
+  {
+    id: "agenda-ativa",
+    name: "AGENDA ATIVA",
+    code: "AGENDA",
+    functionRole: "Full Stack Seller",
+    enabledRoles: ["*"],
+    description: "Funil dedicado do módulo Agenda Ativa com etapas, repick e pagamentos sincronizados",
+    color: "warning",
+    active: true,
+    order: 12,
+    stages: [
+      { id: "aa_1", name: "1. Entrada", order: 1, type: "NORMAL", color: "info", active: true },
+      { id: "aa_2", name: "2. Reunião", order: 2, type: "NORMAL", color: "purple", active: true },
+      { id: "aa_3", name: "3. Follow-up / Stand By", order: 3, type: "STAND_BY", color: "amber", active: true },
+      { id: "aa_4", name: "4. Ganho", order: 4, type: "GANHO", color: "success", active: true },
+      { id: "aa_5", name: "5. Perdido", order: 5, type: "PERDIDO", color: "destructive", active: true },
+      { id: "aa_6", name: "6. Cancelado", order: 6, type: "CANCELADO", color: "default", active: true }
+    ]
   }
 ];
 
@@ -610,6 +629,7 @@ export const SYSTEM_MODULES: SystemModule[] = [
   { id: "performance", name: "Performance", category: "Gestão a Vista", path: "/app/performance", description: "Ranking, pódio e avaliação da equipe" },
   { id: "crm", name: "CRM Pipeline", category: "Operação", path: "/app/crm", description: "Funil Kanban, negociações e oportunidades" },
   { id: "tasks", name: "Minha Agenda", category: "Operação", path: "/app/tasks", description: "Tarefas, follow-ups e compromissos" },
+  { id: "agenda_ativa", name: "Agenda Ativa", category: "Operação", path: "/agenda-ativa", description: "Módulo individual de agendamentos e funil" },
   { id: "leads", name: "Base de Leads", category: "Cadastros", path: "/app/leads", description: "Lista completa e prospecção de contatos" },
   { id: "products", name: "Produtos e Serviços", category: "Cadastros", path: "/app/products", description: "Catálogo de ofertas, preços e comissões" },
   { id: "playbooks", name: "Playbooks Comerciais", category: "Planejamento", path: "/app/playbooks", description: "Scripts de abordagem, objeções e diretrizes" },
@@ -626,19 +646,19 @@ export const DEFAULT_ROLE_MODULES: Record<string, string[]> = {
   "Admin Geral": SYSTEM_MODULES.map(m => m.id),
   "Gestor": SYSTEM_MODULES.map(m => m.id),
   "Head of Sales": SYSTEM_MODULES.filter(m => m.id !== "settings").map(m => m.id),
-  "Team Leader": ["dashboard", "daily_sales", "performance", "crm", "tasks", "leads", "products", "playbooks"],
-  "Seller": ["dashboard", "daily_sales", "performance", "crm", "tasks", "leads", "products", "playbooks", "landing_pages", "surveys"],
-  "Full Stack Seller": ["dashboard", "daily_sales", "performance", "crm", "tasks", "leads", "products", "playbooks", "landing_pages", "surveys"],
-  "Closer": ["dashboard", "daily_sales", "performance", "crm", "tasks", "leads", "products", "playbooks"],
-  "Hunter": ["daily_sales", "crm", "tasks", "leads", "products", "playbooks"],
-  "SDR": ["daily_sales", "crm", "tasks", "leads", "playbooks"],
-  "BDR": ["daily_sales", "crm", "tasks", "leads", "playbooks"],
-  "LDR": ["daily_sales", "crm", "tasks", "leads", "playbooks"],
-  "CS (Customer Success)": ["dashboard", "crm", "tasks", "leads", "products", "surveys"],
-  "Farmer": ["dashboard", "crm", "tasks", "leads", "products"],
+  "Team Leader": ["dashboard", "daily_sales", "performance", "crm", "tasks", "agenda_ativa", "leads", "products", "playbooks"],
+  "Seller": ["dashboard", "daily_sales", "performance", "crm", "tasks", "agenda_ativa", "leads", "products", "playbooks", "landing_pages", "surveys"],
+  "Full Stack Seller": ["dashboard", "daily_sales", "performance", "crm", "tasks", "agenda_ativa", "leads", "products", "playbooks", "landing_pages", "surveys"],
+  "Closer": ["dashboard", "daily_sales", "performance", "crm", "tasks", "agenda_ativa", "leads", "products", "playbooks"],
+  "Hunter": ["daily_sales", "crm", "tasks", "agenda_ativa", "leads", "products", "playbooks"],
+  "SDR": ["daily_sales", "crm", "tasks", "agenda_ativa", "leads", "playbooks"],
+  "BDR": ["daily_sales", "crm", "tasks", "agenda_ativa", "leads", "playbooks"],
+  "LDR": ["daily_sales", "crm", "tasks", "agenda_ativa", "leads", "playbooks"],
+  "CS (Customer Success)": ["dashboard", "crm", "tasks", "agenda_ativa", "leads", "products", "surveys"],
+  "Farmer": ["dashboard", "crm", "tasks", "agenda_ativa", "leads", "products"],
   "CX (Customer Experience)": ["dashboard", "tasks", "leads", "surveys"],
   "Onboarding": ["crm", "tasks", "leads", "products"],
-  "Marketing": ["dashboard", "leads", "landing_pages", "surveys", "investments", "automations", "workflows"],
+  "Marketing": ["dashboard", "leads", "agenda_ativa", "landing_pages", "surveys", "investments", "automations", "workflows"],
 };
 
 export const STAGES: Stage[] = DEFAULT_PIPELINES[0].stages.map(s => s.name);

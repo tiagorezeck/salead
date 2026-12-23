@@ -23,6 +23,7 @@ import { PipelineManagerModal } from "@/components/crm/pipeline-manager-modal";
 import { TransferLeadModal } from "@/components/crm/transfer-lead-modal";
 import { PullLeadModal } from "@/components/crm/pull-lead-modal";
 import { LeadRoutingModal } from "@/components/crm/lead-routing-modal";
+import { AgendaAtivaCrmFunnel } from "@/modules/agenda-ativa/components/AgendaAtivaCrmFunnel";
 import { toast } from "sonner";
 import { isWithinInterval, format } from "date-fns";
 import { parseFlexibleDate } from "@/lib/date-utils";
@@ -35,12 +36,13 @@ export const Route = createFileRoute("/app/crm")({
   component: CRMPage,
   validateSearch: (search: Record<string, unknown>) => ({
     leadId: (search.leadId as string) || undefined,
+    pipeline: (search.pipeline as string) || undefined,
   }),
 });
 
 function CRMPage() {
   const { leads, updateLead, deleteLead, addLead, addTask, pipelines, rolePermissions, users, currentUser, initialized, dateFilter, leadRoutingConfig, agendaEvents, agendaBookings, agendaSchedules, distributeLeadsByRoutingConfig } = useData();
-  const { leadId: paramLeadId } = useSearch({ from: "/app/crm" });
+  const { leadId: paramLeadId, pipeline: paramPipeline } = useSearch({ from: "/app/crm" });
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [selectedOwner, setSelectedOwner] = useState<string>("all");
@@ -52,7 +54,7 @@ function CRMPage() {
   const [showPullLeadModal, setShowPullLeadModal] = useState(false);
   const [showRoutingModal, setShowRoutingModal] = useState(false);
   const [taskModalLead, setTaskModalLead] = useState<string | null>(null);
-  const [activePipelineId, setActivePipelineId] = useState<string>("");
+  const [activePipelineId, setActivePipelineId] = useState<string>(paramPipeline || "");
   const [activeEventFilter, setActiveEventFilter] = useState<string>("all");
   const [agendaDateFilter, setAgendaDateFilter] = useState<string>("todas");
   const [agendaHourFilter, setAgendaHourFilter] = useState<string>("todos");
@@ -207,6 +209,12 @@ function CRMPage() {
       setSelectedLeadId(paramLeadId);
     }
   }, [paramLeadId]);
+
+  useEffect(() => {
+    if (paramPipeline) {
+      setActivePipelineId(paramPipeline);
+    }
+  }, [paramPipeline]);
 
   useEffect(() => {
     setSelectedLeadIds([]);
@@ -625,6 +633,11 @@ function CRMPage() {
         </div>
       </div>
 
+      {/* Quando o funil Agenda Ativa estiver selecionado, exibe o Kanban exato do Agenda Ativa */}
+      {activePipelineId === "agenda-ativa" ? (
+        <AgendaAtivaCrmFunnel />
+      ) : (
+        <>
       {/* Faixa Unificada da Agenda Ativa: Data, Horário, Status, Slots 1-clique e Ações do Evento */}
       {(hasAgendaLeadsInView || activeEventFilter !== "all" || selectedLeadIds.length > 0) && (
         <div className="px-4 py-1.5 bg-muted/30 border-b border-border flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1075,6 +1088,8 @@ function CRMPage() {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {selectedLeadId && leads.find(l => l.id === selectedLeadId) && (
         <LeadDrawer 

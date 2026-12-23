@@ -32,8 +32,15 @@ import {
   ChevronDown,
   ChevronUp,
   Trash2,
+  Download,
 } from "lucide-react";
 import { cloudStore, type CloudDatabase } from "@/services/cloudStorageService";
+import { submitBookingToInboxDrive } from "@/services/googleDriveDatabaseService";
+import {
+  downloadOfflineReceipt,
+  generateRequestId,
+  writeBackupFileToLocalFolder,
+} from "@/services/offlineSyncQueue";
 import type {
   AgendaBooking,
   AgendaEvent,
@@ -175,6 +182,9 @@ function getSearchParamsMap(): Record<string, string> {
   sp.forEach((v, k) => {
     out[k] = v;
   });
+  if (!out.lp_title && (out.origem || out.lp_name || out.source)) {
+    out.lp_title = out.origem || out.lp_name || out.source;
+  }
   return out;
 }
 
@@ -859,6 +869,31 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         setBookingResult(resObj);
         toast.success("Agendamento confirmado com sucesso!");
 
+        // Envio não-bloqueante para o Inbox v4.0 (sem lock) + fallback automático em IndexedDB + backup local
+        const bookingReqId = generateRequestId("bk");
+        const receiptPayload = {
+          requestId: bookingReqId,
+          protocolo: resObj.protocolo,
+          id_agendamento: resObj.id_agendamento,
+          evento_nome: resObj.evento_nome,
+          data_agendamento: resObj.data,
+          hora_inicio: resObj.hora_inicio,
+          hora_fim: resObj.hora_fim,
+          lead_nome: nome.trim(),
+          lead_whatsapp: whatsapp.trim(),
+          lead_email: email.trim().toLowerCase(),
+          local: localFinal,
+          status: "CONFIRMADO",
+          origem: "PUBLICO_LP_LINK",
+          respostas: respostasSalvas,
+          criado_em: new Date().toISOString(),
+        };
+        void writeBackupFileToLocalFolder(
+          `comprovante_${resObj.protocolo}.json`,
+          receiptPayload
+        );
+        void submitBookingToInboxDrive(receiptPayload, bookingReqId);
+
         if (typeof window !== "undefined") {
           window.history.replaceState(
             {},
@@ -1516,6 +1551,30 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               <Share2 className="w-4 h-4" />
               <span>Enviar Comprovante pelo WhatsApp</span>
             </a>
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadOfflineReceipt(`comprovante_${bookingResult.protocolo}.json`, {
+                  protocolo: bookingResult.protocolo,
+                  id_agendamento: bookingResult.id_agendamento,
+                  evento: bookingResult.evento_nome,
+                  data: bookingResult.data,
+                  hora_inicio: bookingResult.hora_inicio,
+                  hora_fim: bookingResult.hora_fim,
+                  participante: pNome,
+                  whatsapp: pWhatsapp,
+                  local: pLocal,
+                  mensagem_confirmacao: bookingResult.mensagem_confirmacao,
+                  salvo_em: new Date().toISOString(),
+                });
+                toast.success("Comprovante offline baixado!");
+              }}
+              className="w-full py-2.5 border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-100 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Baixar Comprovante Offline</span>
+            </button>
 
             <div className="pt-1">
               <a

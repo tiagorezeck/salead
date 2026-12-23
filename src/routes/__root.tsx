@@ -52,8 +52,10 @@ function RootComponent() {
     const path = window.location.pathname || "";
     const isPublicAgendaRoute =
       path === "/agendar" || path.startsWith("/agendar/") || path === "/obrigado";
+    const isStandaloneAgendaAtiva =
+      path === "/agenda-ativa" || path.startsWith("/agenda-ativa/");
 
-    if (!isPublicAgendaRoute) {
+    if (!isPublicAgendaRoute && !isStandaloneAgendaAtiva) {
       const theme = localStorage.getItem("comet_theme");
       if (theme === "light") {
         document.documentElement.classList.remove("dark");
@@ -69,6 +71,8 @@ function RootComponent() {
       path === "/login" ||
       path === "/app" ||
       path.startsWith("/app/") ||
+      path === "/agenda-ativa" ||
+      path.startsWith("/agenda-ativa/") ||
       path === "/preview" ||
       path.startsWith("/preview/") ||
       path === "/playbook" ||

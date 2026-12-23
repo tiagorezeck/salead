@@ -237,7 +237,6 @@ function TasksPage() {
 
   return (
     <div className="p-4 md:px-6 md:py-4 max-w-[1440px] mx-auto space-y-4">
-      {/* Compact Workspace Bar: Tabs + Direct Action Buttons (Criar Evento, Disponibilidade, Formulários, Agendamento Público) */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex items-center gap-1 rounded-xl border border-border bg-muted/40 p-1 overflow-x-auto">
           {[

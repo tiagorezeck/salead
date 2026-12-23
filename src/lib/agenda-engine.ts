@@ -1263,16 +1263,20 @@ export function applyPublicBookingToDraft(
       stage: routingResolved.stage,
       pipelineId: routingResolved.pipelineId,
       owner: ownerName,
-      source: payload.lp_title ? `LP: ${payload.lp_title} -> Agenda (${evento.nome})` : `Agenda Pública: ${evento.nome} (${sourceTag})`,
+      source: payload.lp_title
+        ? `LP → Agenda Ativa · ${payload.lp_title}`
+        : payload.lp_id
+        ? `LP → Agenda Ativa · ${payload.lp_id}`
+        : `Agenda Ativa · ${evento.nome}`,
       classification: "Lead",
       temperature: "Quente",
       type: "Inbound",
       strategy: "Agendamento Direto",
       decisionRole: "Decisor",
       minScore: "Aprovado",
-      landingPage: payload.lp_title || evento.nome,
+      landingPage: payload.lp_title || payload.lp_id || evento.nome,
       productId: linkedProduct?.id,
-      tags: ["agendado", evento.slug, sourceTag, payload.utms?.utm_campaign || ""].filter(Boolean),
+      tags: ["agenda-ativa", "agendado", evento.slug, sourceTag, payload.utms?.utm_campaign || ""].filter(Boolean),
       score: 90,
       sla: "ok",
       status: "Ativo",
@@ -1293,6 +1297,10 @@ export function applyPublicBookingToDraft(
       completedCheckpoints: [],
       lpVisits: 1,
       metadata: {
+        originSystem: "agenda-ativa",
+        bookingChannel: (payload.lp_title || payload.lp_id) ? "lp_link" : "direct",
+        lpId: payload.lp_id || undefined,
+        lpTitle: payload.lp_title || undefined,
         calendarEvent: meetingRecord,
         lastBookingProtocol: protocolo,
         eventId: evento.id_evento,
@@ -1322,6 +1330,32 @@ export function applyPublicBookingToDraft(
       if (l?.id === leadId && (!Number(l.value) || Number(l.value) === 0)) {
         leads[idx] = { ...l, value: valorEstimadoEvento };
       }
+    });
+  }
+
+  // Upsert oportunidade correspondente no CRM do Agenda Ativa (mantendo os demais funis intactos)
+  if (!Array.isArray(draft.agendaCrm)) draft.agendaCrm = [];
+  const existingCrmIdx = draft.agendaCrm.findIndex(
+    (c: any) => c?.id_lead === leadId && c?.estagio !== "GANHO" && c?.estagio !== "PERDIDO" && c?.estagio !== "CANCELADO"
+  );
+  if (existingCrmIdx < 0) {
+    draft.agendaCrm.unshift({
+      id_oportunidade: `CRM-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+      id_lead: leadId,
+      id_agendamento_origem: idAgendamento,
+      titulo: evento.nome,
+      produto_nome: evento.produto_nome || linkedProduct?.name,
+      produto_valor_mensal: evento.produto_valor_mensal,
+      produto_parcelas: evento.produto_parcelas,
+      produto_matricula_isenta: evento.produto_matricula_isenta,
+      produto_matricula_valor: evento.produto_matricula_valor,
+      produto_outros_custos: evento.produto_outros_custos,
+      estagio: "ENTRADA",
+      valor_estimado: valorEstimadoEvento,
+      responsavel_id: "USR-001",
+      ordem_coluna: 0,
+      criado_em: nowIso,
+      atualizado_em: nowIso,
     });
   }
 

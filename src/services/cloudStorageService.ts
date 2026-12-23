@@ -176,6 +176,26 @@ export interface CloudDatabase {
   agendaWaitlist: any[];
   agendaCustomItems: any[];
   agendaGoals: any[];
+  agendaCrm?: any[];
+  agendaHistoricoCrm?: any[];
+  agendaNotificacoes?: any[];
+  agendaTarefas?: any[];
+  agendaConfig?: any[];
+  agendaUsuarios?: any[];
+  driveShards?: Array<{
+    id: string;
+    name: string;
+    gasUrl: string;
+    apiToken?: string;
+    ownerEmail?: string;
+    notes?: string;
+    enabled: boolean;
+    lastPingAt?: string;
+    lastStatus?: "ok" | "error";
+    lastMessage?: string;
+    createdAt: string;
+    updatedAt: string;
+  }>;
   skipStarterSeeds?: boolean;
   systemResetZero?: boolean;
   resetAt?: string;
@@ -321,10 +341,17 @@ function createInitialCloudDatabase(): CloudDatabase {
     agendaWaitlist: [],
     agendaCustomItems: [],
     agendaGoals: [],
+    agendaCrm: [],
+    agendaHistoricoCrm: [],
+    agendaNotificacoes: [],
+    agendaTarefas: [],
+    agendaConfig: [],
+    agendaUsuarios: [],
+    driveShards: [],
     skipStarterSeeds: true,
     systemResetZero: true,
     revision: 0,
-    versao: "3.5-CloudEngine",
+    versao: "4.0-InboxBatchEngine",
   };
 }
 
@@ -747,6 +774,37 @@ class CloudStorageService {
         : Array.isArray(payload.metas)
         ? payload.metas
         : this.db.agendaGoals,
+      agendaCrm: Array.isArray(payload.agendaCrm)
+        ? payload.agendaCrm
+        : Array.isArray(payload.crm)
+        ? payload.crm
+        : (this.db.agendaCrm || []),
+      agendaHistoricoCrm: Array.isArray(payload.agendaHistoricoCrm)
+        ? payload.agendaHistoricoCrm
+        : Array.isArray(payload.historico_crm)
+        ? payload.historico_crm
+        : (this.db.agendaHistoricoCrm || []),
+      agendaNotificacoes: Array.isArray(payload.agendaNotificacoes)
+        ? payload.agendaNotificacoes
+        : Array.isArray(payload.notificacoes)
+        ? payload.notificacoes
+        : (this.db.agendaNotificacoes || []),
+      agendaTarefas: Array.isArray(payload.agendaTarefas)
+        ? payload.agendaTarefas
+        : Array.isArray(payload.tarefas)
+        ? payload.tarefas
+        : (this.db.agendaTarefas || []),
+      agendaConfig: Array.isArray(payload.agendaConfig)
+        ? payload.agendaConfig
+        : Array.isArray(payload.config)
+        ? payload.config
+        : (this.db.agendaConfig || []),
+      agendaUsuarios: Array.isArray(payload.agendaUsuarios)
+        ? payload.agendaUsuarios
+        : (this.db.agendaUsuarios || []),
+      driveShards: Array.isArray(payload.driveShards)
+        ? payload.driveShards
+        : (this.db.driveShards || []),
       skipStarterSeeds:
         payload.skipStarterSeeds !== undefined
           ? Boolean(payload.skipStarterSeeds)
@@ -758,7 +816,7 @@ class CloudStorageService {
       resetAt: payload.resetAt !== undefined ? payload.resetAt : this.db.resetAt,
       revision: Number(payload.revision) || this.db.revision,
       ultimoBackup: payload.ultimoBackup || this.db.ultimoBackup,
-      versao: payload.versao || "3.5-CloudEngine",
+      versao: payload.versao || "4.0-InboxBatchEngine",
     };
 
     // Auto-correção de horários legados cujos dias_aplicaveis ficaram desconectados de dias_semana do evento
@@ -804,6 +862,12 @@ class CloudStorageService {
           agendaWaitlist: this.db.agendaWaitlist || [],
           agendaCustomItems: this.db.agendaCustomItems || [],
           agendaGoals: this.db.agendaGoals || [],
+          agendaCrm: this.db.agendaCrm || [],
+          agendaHistoricoCrm: this.db.agendaHistoricoCrm || [],
+          agendaNotificacoes: this.db.agendaNotificacoes || [],
+          agendaTarefas: this.db.agendaTarefas || [],
+          agendaConfig: this.db.agendaConfig || [],
+          agendaUsuarios: this.db.agendaUsuarios || [],
           company: this.db.company,
           products: this.db.products,
         }),
@@ -893,6 +957,30 @@ class CloudStorageService {
             Array.isArray(json.agendaGoals) && (!this.status.loadedFromCloud || json.agendaGoals.length > 0)
               ? json.agendaGoals
               : this.db.agendaGoals,
+          agendaCrm:
+            Array.isArray(json.agendaCrm) && (!this.status.loadedFromCloud || json.agendaCrm.length > 0)
+              ? json.agendaCrm
+              : (this.db.agendaCrm || []),
+          agendaHistoricoCrm:
+            Array.isArray(json.agendaHistoricoCrm) && (!this.status.loadedFromCloud || json.agendaHistoricoCrm.length > 0)
+              ? json.agendaHistoricoCrm
+              : (this.db.agendaHistoricoCrm || []),
+          agendaNotificacoes:
+            Array.isArray(json.agendaNotificacoes) && (!this.status.loadedFromCloud || json.agendaNotificacoes.length > 0)
+              ? json.agendaNotificacoes
+              : (this.db.agendaNotificacoes || []),
+          agendaTarefas:
+            Array.isArray(json.agendaTarefas) && (!this.status.loadedFromCloud || json.agendaTarefas.length > 0)
+              ? json.agendaTarefas
+              : (this.db.agendaTarefas || []),
+          agendaConfig:
+            Array.isArray(json.agendaConfig) && (!this.status.loadedFromCloud || json.agendaConfig.length > 0)
+              ? json.agendaConfig
+              : (this.db.agendaConfig || []),
+          agendaUsuarios:
+            Array.isArray(json.agendaUsuarios) && (!this.status.loadedFromCloud || json.agendaUsuarios.length > 0)
+              ? json.agendaUsuarios
+              : (this.db.agendaUsuarios || []),
           company: json.company || this.db.company,
           products:
             Array.isArray(json.products) && json.products.length > 0

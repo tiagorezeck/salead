@@ -222,6 +222,12 @@ interface ServerAgendaStore {
   agendaWaitlist: any[];
   agendaCustomItems: any[];
   agendaGoals: any[];
+  agendaCrm: any[];
+  agendaHistoricoCrm: any[];
+  agendaNotificacoes: any[];
+  agendaTarefas: any[];
+  agendaConfig: any[];
+  agendaUsuarios: any[];
   company?: any;
   products?: any[];
   updatedAt: string;
@@ -252,6 +258,12 @@ function readAgendaStore(): ServerAgendaStore {
           agendaWaitlist: Array.isArray(parsed.agendaWaitlist) ? parsed.agendaWaitlist : [],
           agendaCustomItems: Array.isArray(parsed.agendaCustomItems) ? parsed.agendaCustomItems : [],
           agendaGoals: Array.isArray(parsed.agendaGoals) ? parsed.agendaGoals : [],
+          agendaCrm: Array.isArray(parsed.agendaCrm) ? parsed.agendaCrm : [],
+          agendaHistoricoCrm: Array.isArray(parsed.agendaHistoricoCrm) ? parsed.agendaHistoricoCrm : [],
+          agendaNotificacoes: Array.isArray(parsed.agendaNotificacoes) ? parsed.agendaNotificacoes : [],
+          agendaTarefas: Array.isArray(parsed.agendaTarefas) ? parsed.agendaTarefas : [],
+          agendaConfig: Array.isArray(parsed.agendaConfig) ? parsed.agendaConfig : [],
+          agendaUsuarios: Array.isArray(parsed.agendaUsuarios) ? parsed.agendaUsuarios : [],
           company: parsed.company || undefined,
           products: Array.isArray(parsed.products) ? parsed.products : undefined,
           updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -272,6 +284,12 @@ function readAgendaStore(): ServerAgendaStore {
     agendaWaitlist: [],
     agendaCustomItems: [],
     agendaGoals: [],
+    agendaCrm: [],
+    agendaHistoricoCrm: [],
+    agendaNotificacoes: [],
+    agendaTarefas: [],
+    agendaConfig: [],
+    agendaUsuarios: [],
     updatedAt: "",
   };
   return memoryAgendaStore;
@@ -289,11 +307,18 @@ function writeAgendaStore(patch: Partial<ServerAgendaStore>): ServerAgendaStore 
     agendaWaitlist: Array.isArray(patch.agendaWaitlist) ? patch.agendaWaitlist : cur.agendaWaitlist,
     agendaCustomItems: Array.isArray(patch.agendaCustomItems) ? patch.agendaCustomItems : cur.agendaCustomItems,
     agendaGoals: Array.isArray(patch.agendaGoals) ? patch.agendaGoals : cur.agendaGoals,
+    agendaCrm: Array.isArray(patch.agendaCrm) ? patch.agendaCrm : cur.agendaCrm,
+    agendaHistoricoCrm: Array.isArray(patch.agendaHistoricoCrm) ? patch.agendaHistoricoCrm : cur.agendaHistoricoCrm,
+    agendaNotificacoes: Array.isArray(patch.agendaNotificacoes) ? patch.agendaNotificacoes : cur.agendaNotificacoes,
+    agendaTarefas: Array.isArray(patch.agendaTarefas) ? patch.agendaTarefas : cur.agendaTarefas,
+    agendaConfig: Array.isArray(patch.agendaConfig) ? patch.agendaConfig : cur.agendaConfig,
+    agendaUsuarios: Array.isArray(patch.agendaUsuarios) ? patch.agendaUsuarios : cur.agendaUsuarios,
     company: patch.company !== undefined ? patch.company : cur.company,
     products: Array.isArray(patch.products) ? patch.products : cur.products,
     updatedAt: new Date().toISOString(),
   };
   memoryAgendaStore = next;
+  publicAgendaCache = null;
   try {
     const dir = path.dirname(AGENDA_STORE_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -304,16 +329,30 @@ function writeAgendaStore(patch: Partial<ServerAgendaStore>): ServerAgendaStore 
   return next;
 }
 
+// Cache em memória (TTL 5s) para suportar picos de 100+ visitantes em /agendar sem leitura repetida de disco
+let publicAgendaCache: { data: any; expiresAt: number } | null = null;
+const PUBLIC_AGENDA_CACHE_TTL_MS = 5000;
+
+function readAgendaStoreCached() {
+  const now = Date.now();
+  if (publicAgendaCache && now < publicAgendaCache.expiresAt) {
+    return publicAgendaCache.data;
+  }
+  const fresh = readAgendaStore();
+  publicAgendaCache = { data: fresh, expiresAt: now + PUBLIC_AGENDA_CACHE_TTL_MS };
+  return fresh;
+}
+
 app.get("/api/public/agenda", (_req, res) => {
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-  const store = readAgendaStore();
+  res.setHeader("Cache-Control", "public, max-age=5, stale-while-revalidate=30");
+  const store = readAgendaStoreCached();
   res.json({ success: true, ...store });
 });
 
 app.get("/api/public/agenda/:slug", (req, res) => {
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("Cache-Control", "public, max-age=5, stale-while-revalidate=30");
   const target = decodeURIComponent(req.params.slug || "").trim().toLowerCase();
-  const store = readAgendaStore();
+  const store = readAgendaStoreCached();
   const evento =
     store.agendaEvents.find(
       (e: any) =>
@@ -374,6 +413,12 @@ app.post("/api/system/reset", (_req, res) => {
       agendaWaitlist: [],
       agendaCustomItems: [],
       agendaGoals: [],
+      agendaCrm: [],
+      agendaHistoricoCrm: [],
+      agendaNotificacoes: [],
+      agendaTarefas: [],
+      agendaConfig: [],
+      agendaUsuarios: [],
     });
     res.json({ success: true, resetAt: new Date().toISOString() });
   } catch (err: any) {
