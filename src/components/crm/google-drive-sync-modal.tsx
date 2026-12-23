@@ -551,7 +551,7 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                 : "border-transparent text-muted-foreground hover:text-foreground"
             )}
           >
-            <Cloud className="h-3.5 w-3.5" /> Conexão & Painel
+            <Cloud className="h-3.5 w-3.5" /> Conexão
           </button>
           <button
             onClick={() => setActiveTab("inbox")}
@@ -584,7 +584,7 @@ export function GoogleDriveSyncModal({ isOpen, onClose }: GoogleDriveSyncModalPr
                 : "border-transparent text-muted-foreground hover:text-foreground"
             )}
           >
-            <History className="h-3.5 w-3.5" /> Restauração & Checkpoints
+            <History className="h-3.5 w-3.5" /> Checkpoints
           </button>
           <button
             onClick={() => setActiveTab("script")}
