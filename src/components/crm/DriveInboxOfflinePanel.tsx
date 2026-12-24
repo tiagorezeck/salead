@@ -22,6 +22,7 @@ import {
   processInboxNow,
   rotateHeavySheetsNow,
   setupInboxTrigger,
+  setupSlaAutomationTrigger,
   type ArchiveStatusResult,
   type InboxQueueStatusResult,
 } from "@/services/googleDriveDatabaseService";
@@ -49,6 +50,7 @@ export const DriveInboxOfflinePanel: React.FC = () => {
   const [rotating, setRotating] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [activatingTrigger, setActivatingTrigger] = useState(false);
+  const [activatingSlaTrigger, setActivatingSlaTrigger] = useState(false);
   const [localFolderName, setLocalFolderName] = useState<string | null>(() =>
     getConnectedLocalFolderName()
   );
@@ -111,6 +113,19 @@ export const DriveInboxOfflinePanel: React.FC = () => {
       toast.error(err?.message || "Não foi possível ativar o gatilho automático.");
     } finally {
       setActivatingTrigger(false);
+    }
+  };
+
+  const handleActivateSlaTrigger = async () => {
+    setActivatingSlaTrigger(true);
+    try {
+      const res = await setupSlaAutomationTrigger(getActiveShardOverride());
+      toast.success(res?.message || "Monitoramento automático de SLA (15 min) ativado no servidor!");
+      await refreshInboxStatus();
+    } catch (err: any) {
+      toast.error(err?.message || "Não foi possível ativar o monitor de SLA no servidor.");
+    } finally {
+      setActivatingSlaTrigger(false);
     }
   };
 
@@ -193,7 +208,7 @@ export const DriveInboxOfflinePanel: React.FC = () => {
             </div>
             <div>
               <h3 className="text-sm font-bold text-foreground">
-                Caixa de Entrada (Inbox v4.2) — Escala 100+ simultâneos
+                Caixa de Entrada (Inbox v4.3) — Escala 100+ simultâneos
               </h3>
               <p className="text-xs text-muted-foreground">
                 Envios públicos (LPs, leads, pesquisas e agenda) gravam sem lock e sobem em lote no Sheets.
@@ -263,14 +278,36 @@ export const DriveInboxOfflinePanel: React.FC = () => {
             className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <Zap className="h-3.5 w-3.5 text-amber-500" />
-            {activatingTrigger ? "Ativando..." : "Ativar Gatilho Automático (1 min)"}
+            {activatingTrigger ? "Ativando..." : "Ativar Gatilho Inbox (1 min)"}
+          </button>
+          <button
+            type="button"
+            onClick={handleActivateSlaTrigger}
+            disabled={activatingSlaTrigger}
+            className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            <Zap className="h-3.5 w-3.5 text-emerald-500" />
+            {activatingSlaTrigger ? "Ativando..." : "Ativar Monitor SLA (15 min)"}
           </button>
         </div>
         {!inboxStatus && !loadingStatus && (
           <p className="text-[11px] text-amber-600 dark:text-amber-400">
-            Reaplique o Code.gs v4.2 (aba <strong>Código Apps Script</strong>) no seu projeto Google Apps Script para ativar o painel do Inbox, Mídia organizada e Rotação.
+            Reaplique o Code.gs v4.3 (aba <strong>Código Apps Script</strong>) no seu projeto Google Apps Script para ativar Inbox, Mídia, Rotação, novas abas e Monitor de SLA server-side.
           </p>
         )}
+      </div>
+
+      {/* Checklist de Implantação & Ponte Agenda Ativa */}
+      <div className="p-4 rounded-2xl border border-border bg-muted/15 space-y-2.5 text-xs">
+        <h3 className="text-sm font-bold text-foreground">
+          Checklist de Implantação & Arquitetura Unificada (v4.3)
+        </h3>
+        <ol className="list-decimal list-inside space-y-1 text-muted-foreground">
+          <li>Cole o <strong>Code.gs v4.3</strong> em <span className="font-mono">script.google.com</span> e publique como <strong>App da Web → Qualquer pessoa</strong> (URL <span className="font-mono">/exec</span>).</li>
+          <li>Conecte essa URL <span className="font-mono">/exec</span> aqui e ative a chave de segurança (<strong>API Secret</strong>) para proteger gravações.</li>
+          <li>Clique em <strong>Ativar Gatilho Inbox (1 min)</strong> e <strong>Ativar Monitor SLA (15 min)</strong> para rodar mesmo com o notebook desligado.</li>
+          <li><strong>Agenda Ativa:</strong> quando integrada ao SALEAD, os agendamentos já gravam no mesmo banco (<span className="font-mono">APP_DATABASE_SHEETS</span>). Use o script separado <span className="font-mono">agenda-ativa/gas/Code.gs</span> apenas se for rodar o módulo de agenda de forma independente.</li>
+        </ol>
       </div>
 
       {/* Mídia Organizada (SALEAD/Midia) & Rotação de Abas Pesadas */}

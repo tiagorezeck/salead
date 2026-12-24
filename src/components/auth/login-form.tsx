@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef } from "react";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import { Sparkles, ShieldCheck, ArrowRight, Mail, Lock, Loader2, User, Phone, Camera, Shield, Link as LinkIcon, Upload, Eye, EyeOff, Clock, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn, formatPhone } from "@/lib/utils";
@@ -39,13 +40,22 @@ export function LoginForm() {
   const [avatarUrl, setAvatarUrl] = useState("");
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (event) => {
-      if (event.target?.result) {
-        setAvatarUrl(event.target.result as string);
+    reader.onload = async (event) => {
+      const dataUrl = typeof event.target?.result === "string" ? event.target.result : "";
+      if (!dataUrl) return;
+      try {
+        const up = await uploadImageWithDriveFallback(
+          dataUrl,
+          `avatar_${Date.now()}.png`,
+          "Usuarios/Avatares"
+        );
+        setAvatarUrl(up.url);
+      } catch {
+        setAvatarUrl(dataUrl);
       }
     };
     reader.readAsDataURL(file);
@@ -67,11 +77,14 @@ export function LoginForm() {
         if (!userEmail) {
           throw new Error("Informe seu e-mail corporativo para o cadastro.");
         }
+        if (!password || password.trim().length < 6) {
+          throw new Error("Defina uma senha com pelo menos 6 caracteres para criar seu perfil.");
+        }
 
         const res = await registerNewUser({
           name: userName,
           email: userEmail,
-          password: password || "admin",
+          password: password.trim(),
           role,
           contact,
           avatarUrl
@@ -92,8 +105,14 @@ export function LoginForm() {
       }
 
       // Modo Login (aceita Nome de Usuário ou E-mail)
-      const identifier = email.trim() || "Tiago Rezeck";
-      const pass = password || "admin";
+      const identifier = email.trim();
+      const pass = password.trim();
+      if (!identifier) {
+        throw new Error("Informe seu nome de usuário ou e-mail.");
+      }
+      if (!pass) {
+        throw new Error("Informe sua senha.");
+      }
 
       const user = await authenticateUser(identifier, pass);
       toast.success("Login realizado com sucesso!", { description: `Bem-vindo de volta, ${user.name}!` });

@@ -60,6 +60,7 @@ export function AutomationsPage() {
       category: recipe.category,
       triggerEvent: recipe.triggerEvent,
       priority: recipe.priority,
+      filterConditions: recipe.filterConditions,
       actionType: recipe.actionType,
       actionConfig: recipe.actionConfig,
       trigger: recipe.triggerLabel,

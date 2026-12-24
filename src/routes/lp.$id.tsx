@@ -61,6 +61,7 @@ import { LPTrackingCapture, getStoredTracking } from "@/components/marketing/lp-
 import { PublicRenderer } from "@/modules/landing-pages/renderer/PublicRenderer";
 import { getLPModule, parseUtm } from "@/modules/landing-pages";
 import { PRESET_TEMPLATES } from "@/components/marketing/comet-lp/data/templates";
+import { buildDemoLandingPage, DEMO_LP_ID, DEMO_LP_SLUG } from "@/data/demo-seed";
 import { 
   submitLpLeadToDrive, 
   recordLpVisitToDrive,
@@ -528,6 +529,16 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
             try { sessionStorage.setItem(`lp_cache_${presetMatch.slug || cand}`, JSON.stringify(presetMatch)); } catch {}
             setTimeout(() => recordVisitForLP(presetMatch).catch(() => {}), 10);
             return;
+          }
+
+          if ((cand === DEMO_LP_ID || cNorm === DEMO_LP_SLUG) && !cloudStore.getState().demosDeleted) {
+            const demoLp = buildDemoLandingPage();
+            if (isMounted) {
+              setLp(demoLp);
+              setLoading(false);
+              setTimeout(() => recordVisitForLP(demoLp).catch(() => {}), 10);
+              return;
+            }
           }
 
           const aiTemplates = getInitialAILandingPages();

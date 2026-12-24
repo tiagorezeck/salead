@@ -1,6 +1,12 @@
 "use client";
 
-import { type AutomationEvent, type AutomationPriority, type AutomationCategory } from "./automation-types";
+import {
+  type AutomationEvent,
+  type AutomationPriority,
+  type AutomationCategory,
+  type AutomationActionType,
+  type AutomationFilterConditions,
+} from "./automation-types";
 
 export interface AutomationRecipe {
   id: string;
@@ -10,7 +16,8 @@ export interface AutomationRecipe {
   description: string;
   triggerEvent: AutomationEvent;
   priority: AutomationPriority;
-  actionType: "create_task" | "move_lead" | "update_score" | "notify" | "add_note";
+  filterConditions?: AutomationFilterConditions;
+  actionType: AutomationActionType;
   actionConfig: Record<string, any>;
   triggerLabel: string;
   actionLabel: string;
@@ -21,104 +28,114 @@ export interface AutomationRecipe {
 export const AUTOMATION_RECIPES: AutomationRecipe[] = [
   {
     id: "recipe-hot-lead-route",
-    name: "Roteamento Imediato de Lead Quente",
+    name: "Tarefa Urgente para Lead Quente",
     category: "Vendas",
     badge: "Alta Conversão",
     recommended: true,
-    description: "Quando uma pesquisa de qualificação ou formulário indicar um lead 'Quente', move automaticamente para a etapa de Oportunidade e cria tarefa de contato em até 15 minutos.",
+    description:
+      "Quando uma pesquisa indicar um lead com temperatura 'Quente', cria automaticamente uma tarefa urgente de contato imediato.",
     triggerEvent: "survey.responded",
     priority: "urgente",
+    filterConditions: {
+      temperature: "Quente",
+    },
     actionType: "create_task",
     actionConfig: {
-      title: "🔥 Ligar Imediato: Lead Quente Qualificado pelo Diagnóstico",
-      points: 30
+      title: "Ligar imediato: Lead Quente qualificado pelo diagnóstico",
+      dueDays: 0,
     },
-    triggerLabel: "Pesquisa Respondida (Lead Quente)",
-    actionLabel: "Criar Tarefa Urgente de Contato",
-    iconName: "Flame"
+    triggerLabel: "Pesquisa Respondida (Temperatura = Quente)",
+    actionLabel: "Criar tarefa urgente para hoje",
+    iconName: "Flame",
   },
   {
     id: "recipe-min-qualification",
-    name: "Qualificação MIN Automática (+25 Pts)",
+    name: "Qualificação MIN Automática (+25 Pts + Tag)",
     category: "Marketing",
     badge: "Score Inteligente",
     recommended: true,
-    description: "Quando o lead concluir a pesquisa MIN (Momento, Interesse, Necessidade), soma +25 pontos ao score do lead e adiciona tags de maturidade.",
+    description:
+      "Quando o lead concluir uma pesquisa/diagnóstico, soma +25 pontos ao score e adiciona a tag 'MIN-Qualificado'.",
     triggerEvent: "survey.responded",
     priority: "alta",
     actionType: "update_score",
     actionConfig: {
       points: 25,
-      text: "Diagnóstico MIN Concluído com Sucesso"
+      tag: "MIN-Qualificado",
     },
-    triggerLabel: "Conclusão de Diagnóstico MIN",
-    actionLabel: "Somar +25 pontos no Score e atualizar tags",
-    iconName: "Zap"
+    triggerLabel: "Pesquisa / Diagnóstico Respondido",
+    actionLabel: "Somar +25 pts no Score e aplicar tag",
+    iconName: "Zap",
   },
   {
     id: "recipe-sla-rescue",
-    name: "Alerta de SLA Estourado (Sem Primeiro Contato)",
+    name: "Alerta de SLA Estourado (Sem Contato)",
     category: "SLA",
     badge: "Proteção de Leads",
     recommended: true,
-    description: "Se um novo lead aguardar mais que o limite do SLA sem atendimento do consultor, dispara alerta prioritário no painel do gestor.",
+    description:
+      "Se um lead atingir 48h (Crítico) ou 72h (Vencido) sem interação real, dispara alerta prioritário na tela do gestor.",
     triggerEvent: "lead.sla_breach",
     priority: "urgente",
     actionType: "notify",
     actionConfig: {
-      message: "🚨 ATENÇÃO: Lead atingiu tempo crítico de espera sem contato!"
+      message: "Lead atingiu tempo crítico de espera sem contato!",
     },
-    triggerLabel: "Tempo de SLA Excedido",
-    actionLabel: "Disparar Alerta Prioritário para Gestor",
-    iconName: "AlertTriangle"
+    triggerLabel: "SLA Crítico (48h+) ou Vencido (72h+)",
+    actionLabel: "Exibir alerta prioritário no painel",
+    iconName: "AlertTriangle",
   },
   {
     id: "recipe-followup-inactive",
-    name: "Resgate de Lead Inativo (Follow-up 24h)",
+    name: "Follow-up de Retorno ao Mudar de Etapa",
     category: "Operacional",
     badge: "Follow-up",
-    description: "Cria automaticamente uma tarefa de retorno pelo WhatsApp quando um lead ficar mais de 24 horas parado na mesma etapa do funil.",
+    description:
+      "Sempre que um lead avançar ou mudar de etapa no funil, cria uma tarefa automática de retorno para o próximo dia.",
     triggerEvent: "lead.stage_changed",
     priority: "media",
     actionType: "create_task",
     actionConfig: {
-      title: "📞 Follow-up WhatsApp: Retomar contato com lead parado",
-      points: 5
+      title: "Follow-up WhatsApp: acompanhar lead na nova etapa",
+      dueDays: 1,
     },
     triggerLabel: "Mudança de Etapa no Funil",
-    actionLabel: "Criar Tarefa de Follow-up WhatsApp",
-    iconName: "Clock"
+    actionLabel: "Criar tarefa de follow-up (D+1)",
+    iconName: "Clock",
   },
   {
     id: "recipe-round-robin",
-    name: "Distribuição Round-Robin de Oportunidades",
+    name: "Distribuição Round-Robin Real de Leads",
     category: "Vendas",
     badge: "Equipe",
-    description: "Distribui automaticamente novas oportunidades comerciais entre os vendedores da equipe de forma justa e equilibrada.",
+    recommended: true,
+    description:
+      "Ao chegar um novo lead, atribui automaticamente para o vendedor ativo com menos leads na carteira e registra no histórico.",
     triggerEvent: "lead.created",
     priority: "media",
-    actionType: "add_note",
+    actionType: "assign_round_robin",
     actionConfig: {
-      text: "Lead distribuído automaticamente para a fila de atendimento da equipe comercial."
+      roleFilter: "",
     },
     triggerLabel: "Novo Lead Criado no CRM",
-    actionLabel: "Registrar atribuição de atendimento",
-    iconName: "Users"
+    actionLabel: "Atribuir automaticamente ao vendedor disponível",
+    iconName: "Users",
   },
   {
     id: "recipe-post-sale-csat",
-    name: "Disparo de Satisfação Pós-Venda (CSAT/NPS)",
+    name: "Lembrete de Pesquisa Pós-Venda (CSAT/NPS)",
     category: "Marketing",
     badge: "Fidelização",
-    description: "Quando uma tarefa de entrega ou onboarding for concluída, registra o envio da pesquisa de satisfação e qualidade.",
+    description:
+      "Quando uma tarefa for concluída, registra no histórico o lembrete para envio da pesquisa de satisfação ao cliente.",
     triggerEvent: "task.completed",
     priority: "baixa",
     actionType: "add_note",
     actionConfig: {
-      text: "Pesquisa de Satisfação & NPS liberada para envio ao cliente."
+      text: "Tarefa concluída: avaliar envio da pesquisa de satisfação (CSAT/NPS).",
     },
-    triggerLabel: "Tarefa de Entrega Concluída",
-    actionLabel: "Registrar disparo de Pesquisa CSAT",
-    iconName: "Star"
-  }
+    triggerLabel: "Tarefa Concluída",
+    actionLabel: "Registrar anotação de pós-venda no lead",
+    iconName: "Star",
+  },
 ];

@@ -101,6 +101,42 @@ function readStore(): IntegrationsStore {
   return memoryStore;
 }
 
+function getDriveEndpointForIntegrations(): { url: string; token: string } {
+  let url = String(process.env.GAS_WEBAPP_URL || process.env.VITE_GAS_WEBAPP_URL || "").trim();
+  let token = String(process.env.DRIVE_API_SECRET || process.env.GAS_API_TOKEN || "").trim();
+  if (!url) {
+    try {
+      const cfgPath = path.join(process.cwd(), "drive_config.json");
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+        url = String(parsed?.webappUrl || "").trim();
+        if (!token) token = String(parsed?.apiToken || "").trim();
+      }
+    } catch {}
+  }
+  return { url, token };
+}
+
+let integrationsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleIntegrationsDriveSync(snapshot: IntegrationsStore) {
+  const { url, token } = getDriveEndpointForIntegrations();
+  if (!url) return;
+  if (integrationsSyncTimer) clearTimeout(integrationsSyncTimer);
+  integrationsSyncTimer = setTimeout(async () => {
+    try {
+      await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "SYNC_INTEGRATIONS_STORE",
+          ...(token ? { token } : {}),
+          store: snapshot,
+        }),
+      });
+    } catch {}
+  }, 1500);
+}
+
 function writeStore(next: IntegrationsStore): void {
   next.updatedAt = new Date().toISOString();
   memoryStore = next;
@@ -111,6 +147,7 @@ function writeStore(next: IntegrationsStore): void {
   } catch (err) {
     console.warn("Aviso ao salvar integrations_store.json:", err);
   }
+  scheduleIntegrationsDriveSync(next);
 }
 
 function generateSecret(prefix: string, bytes = 24): string {

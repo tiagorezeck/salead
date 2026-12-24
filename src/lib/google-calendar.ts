@@ -41,6 +41,8 @@ export interface GoogleCalendarEventRecord {
   createdAt: string;
   updatedAt?: string;
   status: 'confirmed' | 'cancelled';
+  syncStatus?: 'synced' | 'local_only';
+  syncError?: string;
 }
 
 const STORAGE_KEY = "comet_google_calendar_connection";
@@ -162,9 +164,17 @@ export async function connectGoogleCalendar(): Promise<GoogleCalendarConnection>
     };
 
     const google = (window as any).google;
-    const clientId =
-      (import.meta as any).env?.VITE_GOOGLE_CLIENT_ID ||
-      "543217043656-applet.apps.googleusercontent.com";
+    const clientId = String(
+      (import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || ""
+    ).trim();
+
+    if (!clientId) {
+      toast.info(
+        "Google Calendar OAuth não configurado neste ambiente (VITE_GOOGLE_CLIENT_ID ausente). Use a Agenda Interna do sistema."
+      );
+      finish({ connected: false });
+      return;
+    }
 
     // Use GIS tokenClient if GIS loaded
     if (google?.accounts?.oauth2) {
@@ -383,37 +393,17 @@ export async function createGoogleCalendarEvent(
       meetLink,
       responsibleUser,
       createdAt: new Date().toISOString(),
-      status: "confirmed"
+      status: "confirmed",
+      syncStatus: "synced"
     };
 
     return record;
   } catch (err: any) {
-    console.warn("[Google Calendar API Fallback / Direct Call Error]", err.message);
-
-    // If network or CORS blocks direct browser API call, generate consistent record with valid Google Meet link pattern
-    if (err.message.includes("Google Agenda não conectada") || err.message.includes("expirou")) {
-      throw err;
-    }
-
-    const fallbackId = "agd_crm_" + Date.now() + "_" + Math.random().toString(36).substring(2, 8);
-    const fallbackMeet = input.meetingUrl?.trim() || "";
-
-    return {
-      googleEventId: fallbackId,
-      title: input.title,
-      description: input.description,
-      date: input.date,
-      startTime: input.startTime,
-      endTime: input.endTime,
-      location: input.location,
-      meetingUrl: input.meetingUrl,
-      attendees: (input.attendees || []).filter(e => e.includes("@")),
-      calendarLink: buildValidCalendarTemplateUrl(input),
-      meetLink: fallbackMeet || undefined,
-      responsibleUser,
-      createdAt: new Date().toISOString(),
-      status: "confirmed"
-    };
+    console.warn("[Google Calendar API Error]", err?.message || err);
+    throw new Error(
+      err?.message ||
+        "Falha ao criar evento no Google Calendar. Nenhum agendamento falso foi confirmado."
+    );
   }
 }
 
@@ -450,7 +440,8 @@ export function createInternalCalendarRecord(
     meetLink: input.meetingUrl?.trim() || undefined,
     responsibleUser,
     createdAt: new Date().toISOString(),
-    status: "confirmed"
+    status: "confirmed",
+    syncStatus: "local_only"
   };
 }
 

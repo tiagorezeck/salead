@@ -1,6 +1,7 @@
 // src/components/marketing/lan-hub/LANStudioHub.tsx
 
 import React, { useState, useRef } from "react";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import {
   Bot,
   Sparkles,
@@ -141,9 +142,19 @@ Informe os dados da sua campanha abaixo ou descreva seu objetivo livremente!`,
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const base64 = reader.result as string;
-      setReferenceImage(base64);
+      if (!base64) return;
+      try {
+        const up = await uploadImageWithDriveFallback(
+          base64,
+          `lan_hub_ref_${Date.now()}.png`,
+          "LPs/Referencias_IA"
+        );
+        setReferenceImage(up.url);
+      } catch {
+        setReferenceImage(base64);
+      }
       toast.success("Referência Visual Anexada", {
         description: "A LANAI usará esta imagem para se inspirar no layout e cores!"
       });

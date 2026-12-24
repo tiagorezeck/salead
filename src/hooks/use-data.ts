@@ -31,6 +31,14 @@ import {
   SYSTEM_MODULES,
   type SystemModule
 } from "@/data/mock";
+import {
+  buildDemoLandingPage,
+  buildDemoProduct,
+  DEMO_LP_ID,
+  DEMO_LP_SLUG,
+  DEMO_PRODUCT_ID,
+  isDemoRecord,
+} from "@/data/demo-seed";
 import { calculateMinQualification, parseLegacyMinScore } from "@/lib/min-qualification";
 import { calculateLeadScore, calculateLeadTemperature } from "@/lib/scoring";
 import { SURVEY_PRESETS } from "@/lib/survey-templates";
@@ -1612,11 +1620,16 @@ export function useData() {
     return u;
   });
 
-  // 4. PRODUCTS
+  // 4. PRODUCTS (inclui produto modelo demo enquanto não excluído pelo usuário)
   const products = asArray(useQuery({ 
     queryKey: ['products'], 
     queryFn: async () => { 
-      return (cloudStore.getState().products || []).map(mapProductFromDb);
+      const db = cloudStore.getState();
+      const mapped = (db.products || []).map(mapProductFromDb);
+      if (!db.demosDeleted && !mapped.some((p: any) => p && p.id === DEMO_PRODUCT_ID)) {
+        return [...mapped, buildDemoProduct()];
+      }
+      return mapped;
     } 
   }).data);
 
@@ -1732,14 +1745,11 @@ export function useData() {
 
       let result = Array.from(mergedMap.values()).filter(lp => !isDeleted(lp));
 
-      if (
-        result.length === 0 &&
-        deletedIds.size === 0 &&
-        !cloudStore.getStatus().loadedFromCloud &&
-        !cloudDb.skipStarterSeeds &&
-        !cloudDb.systemResetZero
-      ) {
-        result = getInitialAILandingPages().filter(lp => !isDeleted(lp));
+      if (!cloudDb.demosDeleted) {
+        const demoLp = mapLPFromDb(buildDemoLandingPage());
+        if (!isDeleted(demoLp) && !result.some((lp) => lp.id === DEMO_LP_ID || (lp.slug && lp.slug === DEMO_LP_SLUG))) {
+          result = [...result, demoLp];
+        }
       }
 
       const allLeads = [
@@ -1947,12 +1957,19 @@ export function useData() {
 
   const playbooks = useMemo(() => {
     const dbPlaybooks = playbooksDb.map(p => ({ ...p }));
-    const state = cloudStore.getState();
-    if (state.skipStarterSeeds || state.systemResetZero) {
-      return dbPlaybooks;
+    const dbById = new Map<string, Playbook>();
+    for (const pb of dbPlaybooks) {
+      if (pb && pb.id) dbById.set(pb.id, pb);
     }
-    const filteredDb = dbPlaybooks.filter(db => !DEFAULT_PLAYBOOKS.some(def => def.id === db.id));
-    return [...DEFAULT_PLAYBOOKS, ...filteredDb];
+    // Os 4 playbooks padrão ficam SEMPRE disponíveis; se o usuário editar algum, a edição salva prevalece.
+    const mergedDefaults = DEFAULT_PLAYBOOKS.map(def => {
+      const override = dbById.get(def.id);
+      return override ? { ...def, ...override } : { ...def };
+    });
+    const customPlaybooks = dbPlaybooks.filter(
+      db => !DEFAULT_PLAYBOOKS.some(def => def.id === db.id)
+    );
+    return [...mergedDefaults, ...customPlaybooks];
   }, [playbooksDb]);
 
   // 15. PERMISSIONS
@@ -2204,6 +2221,7 @@ export function useData() {
     workingDays, 
     holidays, 
     funnelTypes,
+    demosDeleted: Boolean(cloudStore.getState().demosDeleted),
     stages: (pipelines[0]?.stages || []).map((s: any) => s.name).filter(Boolean) || STAGES,
     
     aiConfig: {
@@ -3323,14 +3341,25 @@ export function useData() {
     },
 
     updatePlaybook: async (id: string, p: any) => { 
+      const nowIso = new Date().toISOString();
+      const baseDefault = DEFAULT_PLAYBOOKS.find((d) => d.id === id);
+
       queryClient.setQueryData(['playbooks'], (old: any) => {
-        if (!Array.isArray(old)) return old;
-        return old.map((pb: any) => pb.id === id ? { ...pb, ...p, updatedAt: new Date().toISOString() } : pb);
+        const list = Array.isArray(old) ? old : [];
+        const exists = list.some((pb: any) => pb.id === id);
+        if (exists) {
+          return list.map((pb: any) => pb.id === id ? { ...pb, ...p, updatedAt: nowIso } : pb);
+        }
+        return [{ ...(baseDefault || { id }), ...p, id, updatedAt: nowIso }, ...list];
       });
 
       try {
         cloudStore.mutate((draft) => {
-          draft.playbooks = (draft.playbooks || []).map((pb: any) => pb.id === id ? { ...pb, ...p, updatedAt: new Date().toISOString() } : pb);
+          const cur = Array.isArray(draft.playbooks) ? draft.playbooks : [];
+          const exists = cur.some((pb: any) => pb.id === id);
+          draft.playbooks = exists
+            ? cur.map((pb: any) => pb.id === id ? { ...pb, ...p, updatedAt: nowIso } : pb)
+            : [{ ...(baseDefault || { id }), ...p, id, updatedAt: nowIso }, ...cur];
         }, { immediate: true });
       } catch (err) {
         console.warn("Aviso ao atualizar playbook:", err);
@@ -3341,6 +3370,7 @@ export function useData() {
     },
 
     deletePlaybook: async (id: string) => { 
+      const isDefault = DEFAULT_PLAYBOOKS.some((d) => d.id === id);
       queryClient.setQueryData(['playbooks'], (old: any) => {
         if (!Array.isArray(old)) return old;
         return old.filter((pb: any) => pb.id !== id);
@@ -3352,8 +3382,53 @@ export function useData() {
         }, { immediate: true });
       } catch {}
 
-      toast.success("Playbook excluído com sucesso!");
+      toast.success(
+        isDefault
+          ? "Personalização removida — o playbook padrão foi restaurado!"
+          : "Playbook excluído com sucesso!"
+      );
       invalidate('playbooks');
+    },
+
+    deleteDemos: async () => {
+      try {
+        cloudStore.mutate((draft) => {
+          draft.demosDeleted = true;
+          draft.products = (draft.products || []).filter((p: any) => !isDemoRecord(p));
+          draft.landingPages = (draft.landingPages || []).filter((lp: any) => !isDemoRecord(lp));
+          const deletedSet = new Set([...(draft.deletedLpIds || []), DEMO_LP_ID, DEMO_LP_SLUG]);
+          draft.deletedLpIds = Array.from(deletedSet);
+          if (draft.activePreviewPage && isDemoRecord(draft.activePreviewPage)) {
+            draft.activePreviewPage = null;
+          }
+        }, { immediate: true });
+
+        if (typeof window !== "undefined") {
+          fetch(`/api/pages/preview/${encodeURIComponent(DEMO_LP_ID)}`, { method: "DELETE" }).catch(() => {});
+          fetch(`/api/pages/preview/${encodeURIComponent(DEMO_LP_SLUG)}`, { method: "DELETE" }).catch(() => {});
+        }
+      } catch (err) {
+        console.warn("Aviso ao excluir demos:", err);
+      }
+      invalidate('products');
+      invalidate('landing_pages');
+      toast.success("Modelos demo excluídos! Os 4 playbooks padrão foram mantidos.");
+    },
+
+    restoreDemos: async () => {
+      try {
+        cloudStore.mutate((draft) => {
+          draft.demosDeleted = false;
+          draft.deletedLpIds = (draft.deletedLpIds || []).filter(
+            (id: string) => id !== DEMO_LP_ID && id !== DEMO_LP_SLUG
+          );
+        }, { immediate: true });
+      } catch (err) {
+        console.warn("Aviso ao restaurar demos:", err);
+      }
+      invalidate('products');
+      invalidate('landing_pages');
+      toast.success("Produto e Landing Page modelo restaurados!");
     },
 
     // OBJECTIONS

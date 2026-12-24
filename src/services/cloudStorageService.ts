@@ -198,6 +198,7 @@ export interface CloudDatabase {
   }>;
   skipStarterSeeds?: boolean;
   systemResetZero?: boolean;
+  demosDeleted?: boolean;
   resetAt?: string;
   revision: number;
   ultimoBackup?: string;
@@ -898,6 +899,10 @@ class CloudStorageService {
         payload.systemResetZero !== undefined
           ? Boolean(payload.systemResetZero)
           : Boolean(this.db.systemResetZero),
+      demosDeleted:
+        payload.demosDeleted !== undefined
+          ? Boolean(payload.demosDeleted)
+          : Boolean(this.db.demosDeleted),
       resetAt: payload.resetAt !== undefined ? payload.resetAt : this.db.resetAt,
       revision: Number(payload.revision) || this.db.revision,
       ultimoBackup: payload.ultimoBackup || this.db.ultimoBackup,

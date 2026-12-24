@@ -1,6 +1,7 @@
 // src/components/marketing/lan-agent/LANAgentWidget.tsx
 
 import React, { useState, useRef, useEffect } from "react";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import { 
   Bot, 
   X, 
@@ -99,9 +100,19 @@ Como posso impulsionar seu negócio hoje?`,
     }
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === "string") {
-        setReferenceImage(reader.result);
+        const dataUrl = reader.result;
+        try {
+          const up = await uploadImageWithDriveFallback(
+            dataUrl,
+            `lanai_ref_${Date.now()}.png`,
+            "LPs/Referencias_IA"
+          );
+          setReferenceImage(up.url);
+        } catch {
+          setReferenceImage(dataUrl);
+        }
         toast.success("Imagem de referência anexada!", {
           description: "A LANAI usará esta referência visual para desenhar sua Landing Page."
         });

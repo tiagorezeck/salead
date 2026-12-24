@@ -20,13 +20,49 @@ import { externalIntegrationsRouter } from "./src/lib/external-integrations-serv
 const app = express();
 const PORT = 3000;
 
+function isSameOriginHost(req: express.Request): boolean {
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+  const origin = String(req.headers.origin || "").trim();
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host.toLowerCase() === host || parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+function requireAdminOrSameOrigin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const configuredSecret = String(process.env.ADMIN_API_SECRET || "").trim();
+  if (configuredSecret) {
+    const authHeader = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+    const apiHeader = String(req.headers["x-api-token"] || "").trim();
+    if (authHeader === configuredSecret || apiHeader === configuredSecret) {
+      return next();
+    }
+    return res.status(401).json({ success: false, error: "Acesso administrativo não autorizado." });
+  }
+  if (isSameOriginHost(req)) {
+    return next();
+  }
+  return res.status(403).json({ success: false, error: "Origem não autorizada para ação administrativa." });
+}
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (origin) {
+  const isPublicCapture =
+    req.path.startsWith("/api/public/") ||
+    req.path.startsWith("/api/v1/") ||
+    req.path === "/api/submit-lead" ||
+    req.path === "/api/webhook/submit-lead";
+
+  if (origin && (isSameOriginHost(req) || isPublicCapture)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Access-Control-Allow-Credentials", "true");
+    if (!isPublicCapture) {
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+    }
     res.setHeader("Vary", "Origin");
-  } else {
+  } else if (!origin && isPublicCapture) {
     res.setHeader("Access-Control-Allow-Origin", "*");
   }
   res.setHeader("Access-Control-Allow-Methods", "GET,OPTIONS,PATCH,DELETE,POST,PUT");
@@ -183,7 +219,7 @@ app.get("/api/server-config", (_req, res) => {
   res.json(readServerDriveConfig());
 });
 
-app.post("/api/server-config", (req, res) => {
+app.post("/api/server-config", requireAdminOrSameOrigin, (req, res) => {
   try {
     const merged = persistServerDriveConfig(req.body || {});
     if (merged.webappUrl) {
@@ -201,7 +237,7 @@ app.get("/api/system/drive-config", (_req, res) => {
   res.json(readServerDriveConfig());
 });
 
-app.post("/api/system/drive-config", (req, res) => {
+app.post("/api/system/drive-config", requireAdminOrSameOrigin, (req, res) => {
   try {
     const merged = persistServerDriveConfig(req.body || {});
     if (merged.webappUrl) {
@@ -409,7 +445,47 @@ app.post("/api/agenda/sync", (req, res) => {
   }
 });
 
-app.post("/api/system/reset", (_req, res) => {
+app.post("/api/automations/dispatch-webhook", requireAdminOrSameOrigin, async (req, res) => {
+  try {
+    const { url, event, automationName, payload } = req.body || {};
+    const target = String(url || "").trim();
+    const check = validateSafePublicHttpUrl(target);
+    if (!check.ok) {
+      return res.status(400).json({ success: false, error: check.error || "URL de webhook inválida ou bloqueada." });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(target, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "SALEAD-Automation/4.3" },
+        body: JSON.stringify({
+          source: "SALEAD",
+          event: String(event || ""),
+          automationName: String(automationName || ""),
+          timestamp: new Date().toISOString(),
+          data: payload || {},
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      return res.status(response.ok ? 200 : 502).json({
+        success: response.ok,
+        status: response.status,
+      });
+    } catch (fetchErr: any) {
+      clearTimeout(timer);
+      return res.status(502).json({
+        success: false,
+        error: fetchErr?.message || "Falha ao entregar webhook.",
+      });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Erro interno ao disparar webhook." });
+  }
+});
+
+app.post("/api/system/reset", requireAdminOrSameOrigin, (_req, res) => {
   try {
     clearAllServerDataCaches();
     writeAgendaStore({

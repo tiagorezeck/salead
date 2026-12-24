@@ -1001,9 +1001,7 @@ export interface SurveyResponse {
 export const MOCK_SURVEYS: Survey[] = [];
 export const MOCK_SURVEY_RESPONSES: SurveyResponse[] = [];
 
-export const AUTOMATIONS = [
-  { id: 1, name: "Follow-up 24h sem resposta", trigger: "Inatividade > 24h", action: "Cria tarefa + envia WhatsApp", active: true, runs: 142 },
-];
+export const AUTOMATIONS: any[] = [];
 
 export interface PlaybookChecklistItem { id: string; text: string; }
 export interface PlaybookQuestion { id: string; text: string; type: 'mandatory' | 'optional'; }

@@ -4,17 +4,34 @@ import { type Lead, type SLA } from "@/data/mock";
 import { type Task, type User } from "@/hooks/use-data";
 
 export type AutomationCategory = 'Vendas' | 'Marketing' | 'SLA' | 'Operacional';
-export type AutomationEvent = 
-  | 'lead.created' 
-  | 'lead.stage_changed' 
-  | 'lead.owner_changed' 
-  | 'lead.score_gained' 
+export type AutomationEvent =
+  | 'lead.created'
+  | 'lead.stage_changed'
+  | 'lead.owner_changed'
+  | 'lead.score_gained'
   | 'lead.sla_breach'
   | 'task.created'
   | 'task.completed'
   | 'survey.responded';
 
+export type AutomationActionType =
+  | 'create_task'
+  | 'move_lead'
+  | 'update_score'
+  | 'add_tag'
+  | 'assign_round_robin'
+  | 'webhook'
+  | 'notify'
+  | 'add_note';
+
 export type AutomationPriority = 'baixa' | 'media' | 'alta' | 'urgente';
+
+export interface AutomationFilterConditions {
+  stage?: string;
+  pipelineId?: string;
+  temperature?: string;
+  minScore?: number;
+}
 
 export interface AutomationLog {
   id: string;
@@ -36,7 +53,6 @@ export interface AutomationStats {
   lastExecution?: string;
 }
 
-// Interface interna do Motor que estende o mock sem alterá-lo
 export interface AutomationExtended {
   id: number;
   name: string;
@@ -45,6 +61,7 @@ export interface AutomationExtended {
   priority: AutomationPriority;
   active: boolean;
   conditions?: (data: any) => boolean;
-  actionType: 'create_task' | 'move_lead' | 'update_score' | 'notify' | 'add_note';
+  filterConditions?: AutomationFilterConditions;
+  actionType: AutomationActionType;
   actionConfig: any;
 }

@@ -2065,6 +2065,24 @@ export const setupInboxTrigger = async (override?: {
   });
 };
 
+export const setupSlaAutomationTrigger = async (override?: {
+  targetUrl?: string;
+  apiToken?: string;
+}): Promise<any> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    override?.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) {
+    throw new Error("Configure a URL do Google Apps Script antes de ativar o monitor de SLA.");
+  }
+  return await executeDriveRequest({
+    targetUrl: cleanUrl,
+    apiToken: override?.apiToken ?? cfg.apiToken,
+    action: "SETUP_SLA_AUTOMATION_TRIGGER",
+  });
+};
+
 const sendQueuedOfflineItem = async (item: {
   id: string;
   payload: Record<string, any>;

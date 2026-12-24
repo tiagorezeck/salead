@@ -30,13 +30,14 @@ export const Route = createFileRoute("/app/settings/data")({
 function DataCenterPage() {
   const navigate = useNavigate();
   const data = useData();
-  const { exportData, importData, importModuleData, resetData, initialized } = data;
+  const { exportData, importData, importModuleData, resetData, deleteDemos, restoreDemos, demosDeleted, initialized } = data;
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moduleFileInputRef = useRef<HTMLInputElement>(null);
   
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showDeleteDemosConfirm, setShowDeleteDemosConfirm] = useState(false);
 
   // Estados para Backup Global
   const [pendingGlobalData, setPendingGlobalData] = useState<any>(null);
@@ -220,6 +221,32 @@ function DataCenterPage() {
             </div>
           </div>
 
+          <div className="bg-amber-500/5 border border-amber-500/25 rounded-3xl p-6 space-y-4">
+            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-black text-[10px] uppercase tracking-widest">
+              <Layers className="h-4 w-4" /> Modelos Demo (Produto &amp; LP)
+            </div>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              O sistema traz <strong>1 Produto modelo</strong> e <strong>1 Landing Page modelo</strong> prontos para teste. Ao excluir demos, apenas esses exemplos são removidos — os <strong>4 Playbooks padrão permanecem sempre ativos</strong>.
+            </p>
+            {demosDeleted ? (
+              <button
+                type="button"
+                onClick={() => restoreDemos()}
+                className="w-full py-3 rounded-xl border border-primary/30 bg-primary/10 text-primary text-[10px] font-black uppercase tracking-widest hover:bg-primary hover:text-primary-foreground transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Restaurar Demos (Produto &amp; LP)
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowDeleteDemosConfirm(true)}
+                className="w-full py-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black uppercase tracking-widest hover:bg-amber-500 hover:text-white transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Excluir Demos
+              </button>
+            )}
+          </div>
+
           <div className="bg-destructive/5 border border-destructive/20 rounded-3xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-destructive font-black text-[10px] uppercase tracking-widest">
               <AlertTriangle className="h-4 w-4" /> Zona de Perigo — Reset Total
@@ -303,6 +330,24 @@ function DataCenterPage() {
         </AlertDialogContent>
       </AlertDialog>
 
+      <AlertDialog open={showDeleteDemosConfirm} onOpenChange={setShowDeleteDemosConfirm}>
+        <AlertDialogContent className="rounded-[2rem]">
+          <AlertDialogHeader className="items-center text-center">
+            <AlertDialogTitle className="font-display text-xl font-black">EXCLUIR MODELOS DEMO</AlertDialogTitle>
+            <AlertDialogDescription className="text-left space-y-2">
+              <p>Serão removidos apenas os exemplos de teste marcados como demo (<strong>Produto modelo</strong> e <strong>Landing Page modelo</strong>).</p>
+              <p className="text-xs text-muted-foreground">Seus dados reais e os <strong>4 Playbooks padrão</strong> (LDR, BDR/SDR, Diagnóstico e Closer) continuarão intactos.</p>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { deleteDemos(); setShowDeleteDemosConfirm(false); }} className="bg-amber-600 hover:bg-amber-500 text-white font-bold">
+              CONFIRMAR EXCLUSÃO
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={showResetConfirm} onOpenChange={setShowResetConfirm}>
         <AlertDialogContent className="rounded-[2rem]">
           <AlertDialogHeader className="items-center text-center">
@@ -314,7 +359,7 @@ function DataCenterPage() {
                 <p>Todas as abas da planilha do Google Sheets (Leads, LPs, Pesquisas, Tarefas, Produtos, Agenda, Investimentos, Playbooks e Históricos) serão limpas, mantendo apenas as configurações de empresa, pipelines e permissões.</p>
               </div>
               <p className="text-xs text-muted-foreground">
-                Você poderá voltar para este estado exato a qualquer momento pela aba <strong>Restauração &amp; Checkpoints</strong>.
+                Você poderá voltar para este estado exato a qualquer momento pela aba <strong>Checkpoints</strong>.
               </p>
             </AlertDialogDescription>
           </AlertDialogHeader>

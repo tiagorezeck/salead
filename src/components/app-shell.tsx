@@ -17,6 +17,7 @@ import { BrandLogo } from "./brand-logo";
 import { useBrandStore, LOGO_EDITOR_ENABLED } from "@/lib/brand-store";
 import { GlobalDateFilter } from "./date-filter";
 import { useDriveSync } from "@/hooks/use-drive-sync";
+import { useAutomationRuntime } from "@/hooks/use-automation-runtime";
 import { SYSTEM_MODULES, DEFAULT_ROLE_MODULES } from "@/data/mock";
 import { startOfMonth, endOfMonth } from "date-fns";
 
@@ -62,6 +63,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { leads, addLead, addTask, setDateFilter, currentUser, roleModulePermissions, users, updateUser } = useData();
+  useAutomationRuntime();
   const pendingNotificationUsers = useMemo(() => {
     return (users || []).filter(u => u.status === "Pendente" || (u as any).status === "pending");
   }, [users]);

@@ -66,6 +66,35 @@ export async function hashPassword(password: string): Promise<string> {
   return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function legacyUnsaltedHash(password: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(password);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generateSecureToken(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
+  }
+  const arr = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(arr);
+    return `${prefix}_${Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}`;
+}
+
+export function getSessionAuthHeaders(): Record<string, string> {
+  const session = getCurrentSession();
+  if (!session?.token) return {};
+  return {
+    Authorization: `Bearer ${session.token}`,
+    "X-Requested-With": "SALEAD-App",
+  };
+}
+
 export function normalizeSingleAdmin(
   users: AuthUser[],
   persistChanges = false
@@ -249,21 +278,24 @@ export async function authenticateUser(
     normalized === "standby";
 
   if (isStandbyLogin) {
-    const isStandbyPassMatch =
-      trimmedPass.toUpperCase() === "ADMIN" ||
-      trimmedPass === "admin" ||
-      trimmedPass === "1234" ||
-      trimmedPass === "123456";
+    if (!trimmedPass) {
+      throw new Error("Informe a senha do Administrador Standby.");
+    }
+    const [saltedCandidate, legacyCandidate] = await Promise.all([
+      hashPassword(trimmedPass),
+      legacyUnsaltedHash(trimmedPass),
+    ]);
+    const matchesStandby =
+      saltedCandidate === SYSTEM_STANDBY_ADMIN.passwordHash ||
+      legacyCandidate === SYSTEM_STANDBY_ADMIN.passwordHash;
 
-    if (!isStandbyPassMatch) {
-      throw new Error(
-        "Senha incorreta para o Administrador Standby. Digite a senha ADMIN."
-      );
+    if (!matchesStandby) {
+      throw new Error("Senha incorreta para o Administrador Standby.");
     }
 
     const session: AuthSession = {
       user: { ...SYSTEM_STANDBY_ADMIN },
-      token: `standby_tk_${Date.now()}`,
+      token: generateSecureToken("standby_tk"),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
     };
 
@@ -328,39 +360,36 @@ export async function authenticateUser(
     );
   }
 
-  const isTiagoUser =
-    found.email?.toLowerCase() === "tiagorezeck@hotmail.com" ||
-    cleanIdentifier(found.name).includes("tiago");
-  const isPassValid =
-    trimmedPass.toUpperCase() === "ADMIN" ||
-    trimmedPass === "admin" ||
-    trimmedPass === "1234" ||
-    trimmedPass === "123456";
+  if (!trimmedPass) {
+    throw new Error("Informe sua senha para acessar o sistema.");
+  }
 
-  if (isTiagoUser) {
-    if (found.passwordHash && trimmedPass) {
-      const checkHash = await hashPassword(trimmedPass);
-      if (found.passwordHash !== checkHash && !isPassValid) {
-        throw new Error(
-          "Senha incorreta. Use a senha cadastrada, ADMIN ou 1234."
-        );
-      }
-    } else if (!isPassValid && trimmedPass) {
-      throw new Error("Senha incorreta. A senha padrão do Admin é ADMIN ou 1234.");
-    }
-  } else if (found.passwordHash && trimmedPass) {
-    const checkHash = await hashPassword(trimmedPass);
-    if (found.passwordHash !== checkHash) {
+  if (found.passwordHash) {
+    const saltedCheck = await hashPassword(trimmedPass);
+    const legacyCheck = await legacyUnsaltedHash(trimmedPass);
+    const matchedSalted = found.passwordHash === saltedCheck;
+    const matchedLegacy = found.passwordHash === legacyCheck;
+
+    if (!matchedSalted && !matchedLegacy) {
       throw new Error("Senha incorreta.");
     }
-  } else if (trimmedPass && !found.passwordHash) {
+
+    // Atualiza automaticamente hashes legados sem salt para SHA-256 com salt
+    if (matchedLegacy && !matchedSalted) {
+      found = { ...found, passwordHash: saltedCheck };
+      saveRegisteredUser(found);
+    }
+  } else {
+    if (trimmedPass.length < 6) {
+      throw new Error("Defina uma senha com pelo menos 6 caracteres para seu primeiro acesso.");
+    }
     found = { ...found, passwordHash: await hashPassword(trimmedPass) };
     saveRegisteredUser(found);
   }
 
   const session: AuthSession = {
     user: found,
-    token: `salead_tk_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+    token: generateSecureToken("salead_tk"),
     expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
   };
 
@@ -439,7 +468,7 @@ export async function registerNewUser(data: {
   if (initialStatus === "Ativo") {
     const session: AuthSession = {
       user: newUser,
-      token: `salead_tk_${Date.now()}`,
+      token: generateSecureToken("salead_tk"),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
     };
     if (typeof window !== "undefined") {
