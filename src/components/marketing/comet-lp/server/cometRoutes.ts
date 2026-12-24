@@ -708,7 +708,7 @@ export async function sendPayloadToGasInboxWithOutbox(
   timeoutMs = 12000
 ): Promise<{ ok: boolean; queued: boolean; requestId: string }> {
   const reqId = explicitRequestId || String(payload.requestId || makeServerRequestId(action.toLowerCase().slice(0, 8)));
-  const fullPayload = { ...payload, action, requestId: reqId, fastIngest: true };
+  const fullPayload = { ...payload, action, requestId: reqId, fastIngest: payload.fastIngest !== undefined ? payload.fastIngest : true };
   const webappUrl = getDriveWebAppUrlServer();
   const apiToken = getDriveApiTokenServer();
 
@@ -1191,10 +1191,52 @@ export function syncDriveDataToDisk(
   return { leadsCount: updatedLeadsCount, pagesCount: updatedPagesCount };
 }
 
+function getDefaultStageForPipelineServer(pipelineId?: string): string {
+  const pid = String(pipelineId || "prospection").toLowerCase().trim();
+  if (pid === "sdr") return "Lead/Oportunidade Recebida";
+  if (pid === "bdr") return "Prospect Alvo";
+  if (pid === "sales" || pid === "closer") return "Reunião Agendada";
+  if (pid === "marketing" || pid === "mkt") return "Campanha / Conteúdo";
+  if (pid === "prospection" || pid === "ldr") return "Novo Lead";
+  return "Novo Lead";
+}
+
+function resolveServerLeadPipelineAndStage(input: {
+  pipelineId?: string;
+  stage?: string;
+  temperature?: string;
+}): { pipelineId: string; stage: string } {
+  const rawPipe = String(input.pipelineId || "").trim();
+  const temp = String(input.temperature || "").toLowerCase();
+  const pipelineId =
+    rawPipe ||
+    (temp.includes("quente") || temp.includes("hot")
+      ? "sdr"
+      : temp.includes("morno") || temp.includes("warm")
+        ? "bdr"
+        : "prospection");
+  const rawStage = String(input.stage || "").trim();
+  const lowerStage = rawStage.toLowerCase();
+  const isLegacyOrEmpty =
+    !rawStage ||
+    lowerStage === "leads" ||
+    lowerStage === "lead" ||
+    lowerStage === "oportunidade" ||
+    lowerStage === "novo";
+  const stage = isLegacyOrEmpty ? getDefaultStageForPipelineServer(pipelineId) : rawStage;
+  return { pipelineId, stage };
+}
+
 export async function forwardLeadToGoogleSheetsServer(lead: any): Promise<boolean> {
   const reqId = lead.requestId || makeServerRequestId("lead");
+  const routed = resolveServerLeadPipelineAndStage({
+    pipelineId: lead.pipelineId || lead.pipeline_id,
+    stage: lead.stage,
+    temperature: lead.temperature,
+  });
   const payload = {
     action: "SUBMIT_LP_LEAD",
+    fastIngest: false,
     lead: {
       id: lead.id,
       landingPageId: lead.pageId || lead.landingPageId || "",
@@ -1204,12 +1246,19 @@ export async function forwardLeadToGoogleSheetsServer(lead: any): Promise<boolea
       email: lead.email || "",
       company: lead.company || "",
       source: lead.source || "Landing Page",
-      answers: lead.quizAnswers || lead.metadata?.answers || {},
-      utm: lead.utms || {},
+      pipelineId: routed.pipelineId,
+      stage: routed.stage,
+      owner: lead.owner || "Inbound LP",
+      classification: lead.classification || (lead.isTest ? "Lead Teste" : "Lead"),
+      tags: Array.isArray(lead.tags) ? lead.tags : ["inbound", "landing-page"],
+      value: Number(lead.value || 0),
+      answers: lead.quizAnswers || lead.surveyAnswers || lead.metadata?.answers || {},
+      utm: lead.utms || lead.utm || {},
       score: lead.score || 85,
       minScore: lead.minScore || "",
       minQualification: lead.minQualification || null,
       temperature: lead.temperature || "Quente",
+      isTest: Boolean(lead.isTest),
     },
     isTest: Boolean(lead.isTest),
   };
@@ -1219,7 +1268,7 @@ export async function forwardLeadToGoogleSheetsServer(lead: any): Promise<boolea
     payload,
     `Lead: ${lead.name || lead.email || lead.id || "Novo"}`,
     reqId,
-    12000
+    15000
   );
   return result.ok;
 }
@@ -1228,6 +1277,19 @@ export async function forwardSurveyResponseToGoogleSheetsServer(responsePayload:
   const reqId = responsePayload.requestId || makeServerRequestId("srv");
   const payload = {
     action: "SUBMIT_SURVEY_RESPONSE",
+    fastIngest: false,
+    surveyResponse: {
+      surveyId: responsePayload.surveyId || responsePayload.survey_id || "pesquisa_custom",
+      surveyName: responsePayload.surveyName || responsePayload.surveyTitle || "Pesquisa",
+      leadName: responsePayload.leadName || "",
+      leadWhatsapp: responsePayload.leadWhatsapp || "",
+      leadEmail: responsePayload.leadEmail || "",
+      leadCompany: responsePayload.leadCompany || "",
+      score: responsePayload.score ?? 0,
+      temperature: responsePayload.temperature || "Morno",
+      answers: responsePayload.answers || {},
+      questions: responsePayload.questions || [],
+    },
     response: responsePayload,
     isTest: Boolean(responsePayload.isTest),
   };
@@ -1237,7 +1299,7 @@ export async function forwardSurveyResponseToGoogleSheetsServer(responsePayload:
     payload,
     `Pesquisa: ${responsePayload.surveyName || responsePayload.leadName || "Resposta"}`,
     reqId,
-    12000
+    15000
   );
   return result.ok;
 }
@@ -2372,23 +2434,54 @@ cometLpRouter.post("/api/webhook/submit-lead", async (req, res) => {
 // Alias POST endpoint for /api/submit-lead
 cometLpRouter.post("/api/submit-lead", async (req, res) => {
   try {
-    const { pageId, pageTitle, name, whatsapp, email, quizAnswers, utms, webhookUrl, source, company, score, minScore, minQualification, temperature } = req.body || {};
+    const {
+      id: incomingId,
+      pageId,
+      landingPageId,
+      pageTitle,
+      name,
+      whatsapp,
+      email,
+      quizAnswers,
+      answers,
+      utms,
+      utm,
+      webhookUrl,
+      source,
+      company,
+      score,
+      minScore,
+      minQualification,
+      temperature,
+      pipelineId: incomingPipelineId,
+      pipeline_id: incomingPipelineIdSnake,
+      stage: incomingStage,
+      owner: incomingOwner,
+      tags: incomingTags,
+    } = req.body || {};
 
-    const pageIdStr = pageId || "unknown";
+    const pageIdStr = pageId || landingPageId || "unknown";
     const diskPages = readStoredLandingPages();
     const lp = previewPagesStore.get(pageIdStr) || diskPages.find((p) => p.id === pageIdStr || p.slug === pageIdStr);
     const isTestMode = req.body.isTest === true || (lp && lp.status === "Teste") || false;
 
-    const leadId = `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const leadId = incomingId || `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const nowIso = new Date().toISOString();
     const cleanPhone = whatsapp ? String(whatsapp).trim() : "";
     const cleanEmail = email ? String(email).trim().toLowerCase() : "";
     const cleanName = name ? String(name).trim() : "Lead Capturado";
     const effectivePageTitle = pageTitle || (lp && (lp.name || lp.title)) || "Landing Page";
-    const effectiveSource = source || utms?.utm_source || "Landing Page";
+    const effectiveUtms = utms || utm || {};
+    const effectiveAnswers = quizAnswers || answers || {};
+    const effectiveSource = source || effectiveUtms?.utm_source || effectiveUtms?.source || "Landing Page";
 
     const parsedScore = score !== undefined && !isNaN(Number(score)) ? Number(score) : 85;
     const effectiveTemp = temperature || (minQualification?.classification === "QUENTE" ? "Quente" : minQualification?.classification === "DESCARTE" ? "Frio" : "Morno");
+    const routed = resolveServerLeadPipelineAndStage({
+      pipelineId: incomingPipelineId || incomingPipelineIdSnake,
+      stage: incomingStage,
+      temperature: effectiveTemp,
+    });
 
     const lead: any = {
       id: leadId,
@@ -2400,23 +2493,27 @@ cometLpRouter.post("/api/submit-lead", async (req, res) => {
       whatsapp: cleanPhone,
       email: cleanEmail,
       company: company || `${cleanName} (LP: ${effectivePageTitle})`,
-      quizAnswers: quizAnswers || {},
-      utms: utms || {},
+      quizAnswers: effectiveAnswers,
+      utms: effectiveUtms,
       source: effectiveSource,
-      stage: effectiveTemp === "Quente" ? "Oportunidade" : "Leads",
+      pipelineId: routed.pipelineId,
+      pipeline_id: routed.pipelineId,
+      stage: routed.stage,
+      owner: incomingOwner || "Inbound LP",
       classification: isTestMode ? "Lead Teste" : (effectiveTemp === "Quente" ? "Lead Qualificado" : "Lead"),
       temperature: effectiveTemp,
       minScore,
       minQualification,
       type: "Inbound",
-      tags: [
+      tags: Array.from(new Set([
+        ...(Array.isArray(incomingTags) ? incomingTags : []),
         effectiveSource,
-        utms?.utm_campaign ? `campanha:${utms.utm_campaign}` : null,
+        effectiveUtms?.utm_campaign ? `campanha:${effectiveUtms.utm_campaign}` : null,
         "comet-lp",
         minScore ? `min-${minScore.toLowerCase()}` : null,
         isTestMode ? "leadtest" : null,
         isTestMode ? "modo-teste" : null,
-      ].filter(Boolean),
+      ].filter(Boolean))),
       score: parsedScore,
       submittedAt: nowIso,
       createdAt: nowIso,
@@ -2426,6 +2523,9 @@ cometLpRouter.post("/api/submit-lead", async (req, res) => {
         ...req.body,
         pageId: pageIdStr,
         pageTitle: effectivePageTitle,
+        pipelineId: routed.pipelineId,
+        stage: routed.stage,
+        owner: incomingOwner || "Inbound LP",
         score: parsedScore,
         minScore,
         minQualification,
@@ -2525,36 +2625,29 @@ cometLpRouter.post("/api/submit-lead", async (req, res) => {
 
     // 3. Sincroniza com Google Apps Script & Webhook (em Vercel aguarda antes do freeze da lambda)
     const targetWebhook = webhookUrl || process.env.VITE_SYSTEM_WEBHOOK_URL;
-    const gasWebappUrl = getDriveWebAppUrlServer();
+    let gasSynced = false;
 
     const dispatchExternalTasks = async () => {
       const tasks: Promise<any>[] = [];
-      if (gasWebappUrl && gasWebappUrl.startsWith("http")) {
-        tasks.push((async () => {
-          try {
-            const controller = new AbortController();
-            const tId = setTimeout(() => controller.abort(), 4000);
-            await fetch(gasWebappUrl, {
-              method: "POST",
-              headers: { "Content-Type": "text/plain;charset=utf-8" },
-              body: JSON.stringify({
-                action: "SUBMIT_LP_LEAD",
-                isTest: isTestMode,
-                lead,
-              }),
-              redirect: "follow",
-              signal: controller.signal,
-            }).finally(() => clearTimeout(tId));
-          } catch {}
-        })());
-      }
+      tasks.push(
+        forwardLeadToGoogleSheetsServer({
+          ...lead,
+          requestId: req.body?.requestId || `lead_${lead.id}`,
+        })
+          .then((ok) => {
+            gasSynced = ok;
+          })
+          .catch((err) => {
+            console.warn("GAS lead forward error:", err);
+          })
+      );
       if (targetWebhook && targetWebhook.trim().length > 0) {
         tasks.push((async () => {
           try {
             const safeCheck = await validateSafePublicHttpUrl(targetWebhook);
             if (!safeCheck.ok || !safeCheck.url) return;
             const controller = new AbortController();
-            const tId = setTimeout(() => controller.abort(), 2500);
+            const tId = setTimeout(() => controller.abort(), 3500);
             const payload = {
               event: "lead_converted",
               timestamp: lead.submittedAt,
@@ -2568,7 +2661,7 @@ cometLpRouter.post("/api/submit-lead", async (req, res) => {
                 page_id: lead.pageId,
                 page_title: lead.pageTitle,
                 source: effectiveSource,
-                ...(utms || {}),
+                ...(effectiveUtms || {}),
               },
             };
             await fetch(targetWebhook, {
@@ -2599,6 +2692,10 @@ cometLpRouter.post("/api/submit-lead", async (req, res) => {
     return res.json({
       success: true,
       leadId: lead.id,
+      pipelineId: lead.pipelineId,
+      stage: lead.stage,
+      owner: lead.owner,
+      gasSynced,
       webhookStatus: lead.webhookStatus,
       lead,
       message: "Lead capturado e processado com sucesso!",
@@ -3982,9 +4079,14 @@ cometLpRouter.post("/api/surveys/responses", async (req, res) => {
         curLeads[existingIndex] = leadRecord;
         console.log("Lead updated in CRM base.");
       } else {
-        // Cria novo lead com qualificação MIN completa
+        // Cria novo lead com qualificação MIN completa e estágio real do Kanban
+        const routedSurveyLead = resolveServerLeadPipelineAndStage({
+          pipelineId: extraPayload?.pipelineId || extraPayload?.pipeline_id || body.pipelineId,
+          stage: extraPayload?.stage || body.stage,
+          temperature: calculatedTemp,
+        });
         leadRecord = {
-          id: `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          id: rawTargetLeadId || `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
           pageId: responseRecord.landingPageId || surveyId || "survey",
           pageTitle: pTitle,
           landingPage: pTitle,
@@ -3997,7 +4099,10 @@ cometLpRouter.post("/api/surveys/responses", async (req, res) => {
           surveyAnswers: answers || {},
           utms: tracking?.utm || {},
           source: tracking?.source || `Pesquisa: ${pTitle}`,
-          stage: calculatedTemp === "Quente" ? "Oportunidade" : "Leads",
+          pipelineId: routedSurveyLead.pipelineId,
+          pipeline_id: routedSurveyLead.pipelineId,
+          stage: routedSurveyLead.stage,
+          owner: extraPayload?.owner || body.owner || "Inbound LP",
           classification: "Lead",
           temperature: calculatedTemp,
           minScore: minScoreCode,
@@ -4008,7 +4113,7 @@ cometLpRouter.post("/api/surveys/responses", async (req, res) => {
           submittedAt: nowIso,
           createdAt: nowIso,
           webhookStatus: "pending",
-          isTest: false,
+          isTest: Boolean(extraPayload?.isTest || body.isTest),
           metadata: {
             surveyId,
             surveyName: pTitle,
@@ -4053,21 +4158,34 @@ cometLpRouter.post("/api/surveys/responses", async (req, res) => {
       } catch {}
     }
 
-    // 5. Responde instantaneamente (< 2ms)
-    res.json({
+    // 5. Sincroniza com Google Sheets (na Vercel precisa aguardar antes do freeze da lambda)
+    const dispatchSurveySync = async () => {
+      const syncTasks: Promise<any>[] = [
+        forwardSurveyResponseToGoogleSheetsServer({
+          ...responseRecord,
+          surveyName: extraPayload?.surveyName || responseRecord.leadCompany || "Pesquisa",
+        }),
+      ];
+      if (leadRecord) {
+        syncTasks.push(forwardLeadToGoogleSheetsServer(leadRecord));
+      }
+      await Promise.allSettled(syncTasks);
+    };
+
+    if (process.env.VERCEL) {
+      await dispatchSurveySync();
+    } else {
+      setImmediate(() => { void dispatchSurveySync(); });
+    }
+
+    return res.json({
       success: true,
       responseId,
       response: responseRecord,
       leadId: leadRecord?.id || null,
+      pipelineId: leadRecord?.pipelineId || null,
+      stage: leadRecord?.stage || null,
       message: "Resposta da pesquisa e lead processados com sucesso!",
-    });
-
-    // 6. Sincroniza em background com o Google Sheets se configurado
-    setImmediate(() => {
-      forwardSurveyResponseToGoogleSheetsServer(responseRecord);
-      if (leadRecord) {
-        forwardLeadToGoogleSheetsServer(leadRecord);
-      }
     });
   } catch (err: any) {
     console.error("Error submitting survey response:", err);

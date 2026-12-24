@@ -1486,6 +1486,7 @@ export const submitLpLeadToDrive = async (leadData: {
   );
   const reqPayload = {
     action: "SUBMIT_LP_LEAD",
+    fastIngest: false,
     requestId: reqId,
     lead: {
       ...leadData,
@@ -1556,6 +1557,7 @@ export const submitSurveyResponseToDrive = async (surveyData: {
   );
   const reqPayload = {
     action: "SUBMIT_SURVEY_RESPONSE",
+    fastIngest: false,
     requestId: reqId,
     surveyResponse: surveyData,
     data: {

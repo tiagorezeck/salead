@@ -1149,13 +1149,13 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
                     typeof window !== "undefined" ? window.location.pathname : "",
                     lp?.slug
                   );
-                  const safePipelines = Array.isArray(pipelines) ? pipelines : [];
-                  const defaultPipeline = safePipelines.find((p) => p?.name?.toUpperCase().includes("PROSPECÇÃO")) || safePipelines[0];
+                  const safePipelines = Array.isArray(pipelines) && pipelines.length > 0 ? pipelines : DEFAULT_PIPELINES;
                   const effectiveSource = source || utm?.utm_source || "direct";
 
                   const leadName = contactInfo?.name || "Lead Capturado (Pesquisa)";
                   const leadEmail = contactInfo?.email || "";
                   const leadWhatsapp = contactInfo?.whatsapp || "";
+                  const leadTemp = contactInfo?.temperature || "Quente";
 
                   // Verifica se o lead já foi cadastrado anteriormente ou se já é cliente
                   let isCustomer = false;
@@ -1187,20 +1187,49 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
                   if (isRecurring) tags.push("recorrência");
                   if (lp.status === "Teste") tags.push("leadtest", "modo-teste");
 
+                  const generatedSurveyLeadId = `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+                  const currentDraft = cloudStore.getState();
+                  const surveyPipes =
+                    Array.isArray(currentDraft.pipelines) && currentDraft.pipelines.length > 0
+                      ? currentDraft.pipelines
+                      : safePipelines;
+                  const surveyRoutingCfg = currentDraft.leadRoutingConfig || DEFAULT_LEAD_ROUTING_CONFIG;
+                  const surveyResolved = resolveLeadRoutingAssignment({
+                    config: surveyRoutingCfg,
+                    leadData: { temperature: leadTemp, name: leadName },
+                    pipelines: surveyPipes as any,
+                    users: (currentDraft.users || []) as any,
+                    existingLeads: (currentDraft.leads || []) as any,
+                  });
+
+                  const routedPipelineId = surveyResolved.targetPipelineId;
+                  const routedStage = surveyResolved.targetStage;
+                  const routedOwner = surveyResolved.assignedOwner;
+
                   const leadRecord = {
+                    id: generatedSurveyLeadId,
                     name: leadName,
                     email: leadEmail,
                     whatsapp: leadWhatsapp,
-                    company: "",
+                    company: contactInfo?.company || `${leadName} (LP: ${lp.name || lp.title})`,
                     source: effectiveSource,
                     landing_page: lp.name || lp.title || lp.id,
+                    landingPage: lp.name || lp.title || lp.id,
+                    landingPageId: lp.id,
                     product_id: lp.productId || null,
-                    pipeline_id: defaultPipeline?.id || null,
-                    stage: "Leads",
+                    pipelineId: routedPipelineId,
+                    pipeline_id: routedPipelineId,
+                    stage: routedStage,
+                    owner: routedOwner,
                     classification: lp.status === "Teste" ? "Lead Teste" : (isCustomer ? "Cliente" : "Lead"),
-                    temperature: "Quente",
+                    temperature: leadTemp,
+                    score: typeof score === "number" ? score : 85,
+                    minScore: contactInfo?.minScore || undefined,
+                    minQualification: contactInfo?.minQualification || undefined,
                     type: isRecurring ? "Recorrente" : "Inbound",
                     tags,
+                    quizAnswers: answers || {},
+                    utms: utm || {},
                     lpVisits: totalLpVisits,
                     isCustomer,
                     isRecurring,
@@ -1212,6 +1241,9 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
                       answers: answers || {},
                       tracking,
                       pageTitle: lp.name || lp.title,
+                      pipelineId: routedPipelineId,
+                      stage: routedStage,
+                      owner: routedOwner,
                       capturedAt: new Date().toISOString(),
                       lpVisits: totalLpVisits,
                       isCustomer,
@@ -1220,28 +1252,65 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
                     },
                   };
 
-                  // 1. Grava diretamente no Google Sheets / Drive + RAM (sem duplicar chamadas LockService)
+                  // 1. Grava imediatamente na RAM + dispara persistência confiável no servidor (Vercel) e Google Sheets
                   cloudStore.mutate(
                     (draft) => {
                       const newLead = {
-                        id: `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                         ...leadRecord,
                         createdAt: new Date().toISOString(),
                       };
-                      draft.leads = [newLead, ...(draft.leads || [])];
+                      draft.leads = [newLead, ...(draft.leads || []).filter((x: any) => x.id !== newLead.id)];
+                      draft.leadRoutingConfig = {
+                        ...surveyRoutingCfg,
+                        lastAssignedIndex: surveyResolved.nextLastAssignedIndex,
+                        roleCursors: surveyResolved.nextRoleCursors,
+                      };
                     },
                     { skipPush: true }
                   );
 
-                  Promise.allSettled([
+                  await Promise.allSettled([
+                    fetch("/api/submit-lead", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      keepalive: true,
+                      body: JSON.stringify({
+                        id: generatedSurveyLeadId,
+                        pageId: lp.id,
+                        landingPageId: lp.id,
+                        pageTitle: lp.name || lp.title || "Landing Page",
+                        name: leadName,
+                        whatsapp: leadWhatsapp,
+                        email: leadEmail,
+                        company: leadRecord.company,
+                        source: effectiveSource,
+                        pipelineId: routedPipelineId,
+                        stage: routedStage,
+                        owner: routedOwner,
+                        temperature: leadTemp,
+                        score: leadRecord.score,
+                        minScore: leadRecord.minScore,
+                        minQualification: leadRecord.minQualification,
+                        quizAnswers: answers || {},
+                        utms: utm || {},
+                        tags,
+                        isTest: lp.status === "Teste",
+                      }),
+                    }),
                     submitLpLeadToDrive({
+                      id: generatedSurveyLeadId,
                       landingPageId: lp.id,
                       landingPageTitle: lp.name || lp.title || "Landing Page",
                       name: leadName,
                       email: leadEmail,
                       whatsapp: leadWhatsapp,
-                      company: `${leadName} (LP: ${lp.name || lp.title})`,
+                      company: leadRecord.company,
                       source: effectiveSource,
+                      pipelineId: routedPipelineId,
+                      stage: routedStage,
+                      owner: routedOwner,
+                      temperature: leadTemp,
+                      tags,
                       utm,
                       answers: answers || {},
                       isTest: lp.status === "Teste",
@@ -1249,18 +1318,27 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
                     fetch("/api/surveys/responses", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
+                      keepalive: true,
                       body: JSON.stringify({
                         surveyId: assignedSurvey?.id || lp.surveyId,
                         leadForm: {
+                          id: generatedSurveyLeadId,
                           name: leadName,
                           whatsapp: leadWhatsapp,
                           email: leadEmail,
+                          company: leadRecord.company,
                         },
                         answers,
                         duration: 0,
                         extraPayload: {
                           landingPageId: lp.id,
                           pageTitle: lp.name || lp.title,
+                          pipelineId: routedPipelineId,
+                          stage: routedStage,
+                          owner: routedOwner,
+                          score: leadRecord.score,
+                          temperature: leadTemp,
+                          isTest: lp.status === "Teste",
                         },
                         tracking: {
                           source: effectiveSource,
@@ -1270,6 +1348,7 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
                     }),
                     fetch(`/api/landing-pages/${encodeURIComponent(lp.id)}/conversion`, {
                       method: "POST",
+                      keepalive: true,
                     }),
                   ]).catch((dbErr) => {
                     console.warn("Background lead submission notice:", dbErr);
@@ -1436,36 +1515,14 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
             },
           };
 
-          // 1. Grava diretamente no banco de dados do sistema (Express / Arquivo do Banco de Dados de Leads)
-          try {
-            await fetch("/api/submit-lead", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                pageId: lp.id,
-                pageTitle: lp.name || lp.title,
-                name: lead.name,
-                whatsapp: lead.whatsapp,
-                email: lead.email,
-                quizAnswers: lead.quizAnswers,
-                utms: utm,
-                source: effectiveSource,
-                webhookUrl: (cometPage as any).settings?.webhookUrl,
-                isTest: lp.status === "Teste",
-              }),
-            });
-          } catch (dbErr) {
-            console.warn("Direct database submit notice:", dbErr);
-          }
-
-          // Persistência imediata no cloudStore (RAM + roteamento SDR/funil + Push Apps Script/Sheets)
+          // 1. Resolve roteamento SDR/LDR/BDR e ID único ANTES de persistir no servidor e Sheets
+          const generatedLeadId = `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
           let routedPipelineId = defaultPipeline?.id || "sdr";
-          let routedStage = "Leads";
+          let routedStage = "Lead/Oportunidade Recebida";
           let routedOwner = "Sem responsável";
 
           if (typeof window !== "undefined") {
             try {
-              const generatedLeadId = `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
               let savedLeadRecord: any = null;
 
               cloudStore.mutate(
@@ -1530,12 +1587,44 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
             }
           }
 
-          // 2. Gravação no Google Apps Script / Sheets com os dados já roteados
+          // 2. Grava no servidor (Vercel/Express) e no Google Apps Script com os mesmos ID, Funil e Etapa
+          try {
+            await fetch("/api/submit-lead", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              keepalive: true,
+              body: JSON.stringify({
+                id: generatedLeadId,
+                pageId: lp.id,
+                landingPageId: lp.id,
+                pageTitle: lp.name || lp.title,
+                name: lead.name,
+                whatsapp: lead.whatsapp,
+                email: lead.email,
+                company: lead.company || `${lead.name || "Lead"} (LP: ${lp.name || lp.title})`,
+                pipelineId: routedPipelineId,
+                stage: routedStage,
+                owner: routedOwner,
+                temperature: "Quente",
+                quizAnswers: lead.quizAnswers,
+                utms: utm,
+                source: effectiveSource,
+                tags,
+                webhookUrl: (cometPage as any).settings?.webhookUrl,
+                isTest: lp.status === "Teste",
+              }),
+            });
+          } catch (dbErr) {
+            console.warn("Direct database submit notice:", dbErr);
+          }
+
           fetch(`/api/landing-pages/${encodeURIComponent(lp.id)}/conversion`, {
             method: "POST",
+            keepalive: true,
           }).catch(() => {});
 
           submitLpLeadToDrive({
+            id: generatedLeadId,
             landingPageId: lp.id,
             landingPageTitle: lp.name || lp.title || "Landing Page",
             name: lead.name || "",
@@ -1547,6 +1636,7 @@ export function PublicLPPageView({ idOrSlug }: { idOrSlug: string }) {
             stage: routedStage,
             owner: routedOwner,
             temperature: "Quente",
+            tags,
             utm,
             answers: lead.quizAnswers || {},
             isTest: lp.status === "Teste",
@@ -1688,16 +1778,36 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
       if (isRecurring) tags.push("recorrência");
       if (lp.status === "Teste") tags.push("leadtest", "modo-teste");
 
+      const generatedBridgeLeadId = `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const bridgeState = cloudStore.getState();
+      const bridgePipes =
+        Array.isArray(bridgeState.pipelines) && bridgeState.pipelines.length > 0
+          ? bridgeState.pipelines
+          : DEFAULT_PIPELINES;
+      const bridgeRoutingCfg = bridgeState.leadRoutingConfig || DEFAULT_LEAD_ROUTING_CONFIG;
+      const bridgeResolved = resolveLeadRoutingAssignment({
+        config: bridgeRoutingCfg,
+        leadData: { temperature: "Quente", name: name.trim() },
+        pipelines: bridgePipes as any,
+        users: (bridgeState.users || []) as any,
+        existingLeads: (bridgeState.leads || []) as any,
+      });
+
       const leadRecord = {
+        id: generatedBridgeLeadId,
         name: name.trim(),
         email: email.trim(),
         whatsapp: whatsapp.trim(),
         company: notes.trim() || `${name.trim()} (LP: ${lp.name || lp.title})`,
         source: effectiveSource,
         landing_page: lp.name || lp.title || lp.id,
+        landingPage: lp.name || lp.title || lp.id,
+        landingPageId: lp.id,
         product_id: lp.productId || null,
-        pipeline_id: defaultPipeline?.id || null,
-        stage: "Leads",
+        pipelineId: bridgeResolved.targetPipelineId,
+        pipeline_id: bridgeResolved.targetPipelineId,
+        stage: bridgeResolved.targetStage,
+        owner: bridgeResolved.assignedOwner,
         classification: lp.status === "Teste" ? "Lead Teste" : (isCustomer ? "Cliente" : "Lead"),
         temperature: "Quente",
         type: isRecurring ? "Recorrente" : "Inbound",
@@ -1713,6 +1823,9 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
           tracking,
           notes: notes.trim(),
           pageTitle: lp.name || lp.title,
+          pipelineId: bridgeResolved.targetPipelineId,
+          stage: bridgeResolved.targetStage,
+          owner: bridgeResolved.assignedOwner,
           capturedAt: new Date().toISOString(),
           lpVisits: totalLpVisits,
           isCustomer,
@@ -1721,17 +1834,26 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
         },
       };
 
-      // 1. Grava diretamente no banco de dados do sistema (Express / API)
+      // 1. Grava diretamente no banco de dados do sistema (Express / Vercel API)
       try {
         await fetch("/api/submit-lead", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          keepalive: true,
           body: JSON.stringify({
+            id: generatedBridgeLeadId,
             pageId: lp.id,
+            landingPageId: lp.id,
             pageTitle: lp.name || lp.title,
             name: name.trim(),
             whatsapp: whatsapp.trim(),
             email: email.trim(),
+            company: leadRecord.company,
+            pipelineId: bridgeResolved.targetPipelineId,
+            stage: bridgeResolved.targetStage,
+            owner: bridgeResolved.assignedOwner,
+            temperature: "Quente",
+            tags,
             quizAnswers: { observacoes: notes.trim() },
             utms: utm,
             source: effectiveSource,
@@ -1741,16 +1863,16 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
 
         fetch(`/api/landing-pages/${encodeURIComponent(lp.id)}/conversion`, {
           method: "POST",
+          keepalive: true,
         }).catch(() => {});
       } catch (dbErr) {
         console.warn("Direct database submit notice:", dbErr);
       }
 
-      // Persistência imediata no cloudStore (RAM + Push imediato Apps Script/Sheets)
+      // Persistência imediata no cloudStore (RAM)
       if (typeof window !== "undefined") {
         try {
           const fullLeadRecord = {
-            id: `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
             ...leadRecord,
             createdAt: new Date().toISOString(),
             activities: [
@@ -1766,6 +1888,11 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
           cloudStore.mutate(
             (draft) => {
               draft.leads = [fullLeadRecord, ...(draft.leads || []).filter((x: any) => x.id !== fullLeadRecord.id)];
+              draft.leadRoutingConfig = {
+                ...bridgeRoutingCfg,
+                lastAssignedIndex: bridgeResolved.nextLastAssignedIndex,
+                roleCursors: bridgeResolved.nextRoleCursors,
+              };
               draft.landingPages = (draft.landingPages || []).map((p: any) =>
                 p && (p.id === lp.id || (lp.slug && p.slug === lp.slug))
                   ? { ...p, leads: (Number(p.leads || p.leads_count) || 0) + 1 }
@@ -1783,13 +1910,19 @@ function DirectExternalLeadForm({ lp, pipelines, onComplete }: DirectExternalLea
 
       // 2. Gravação atômica única no Google Apps Script / Google Sheets
       submitLpLeadToDrive({
+        id: generatedBridgeLeadId,
         landingPageId: lp.id,
         landingPageTitle: lp.name || lp.title || "Landing Page",
         name: name.trim(),
         email: email.trim(),
         whatsapp: whatsapp.trim(),
-        company: notes.trim() || `${name.trim()} (LP: ${lp.name || lp.title})`,
+        company: leadRecord.company,
         source: effectiveSource,
+        pipelineId: bridgeResolved.targetPipelineId,
+        stage: bridgeResolved.targetStage,
+        owner: bridgeResolved.assignedOwner,
+        temperature: "Quente",
+        tags,
         utm,
         answers: { observacoes: notes.trim() },
         isTest: lp.status === "Teste",

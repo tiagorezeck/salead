@@ -1158,7 +1158,20 @@ export function useData() {
             item.pipelineId ||
             item.pipeline_id ||
             (item.metadata && typeof item.metadata === "object" ? item.metadata.pipelineId || item.metadata.pipeline_id : undefined) ||
-            undefined;
+            "prospection";
+
+          const rawStageVal = String(item.stage || item["Fase / Etapa"] || "").trim();
+          const lowStageVal = rawStageVal.toLowerCase();
+          const resolvedStageVal =
+            !rawStageVal || lowStageVal === "leads" || lowStageVal === "lead" || lowStageVal === "oportunidade" || lowStageVal === "novo"
+              ? (resolvedPipeId === "sdr"
+                  ? "Lead/Oportunidade Recebida"
+                  : resolvedPipeId === "bdr"
+                    ? "Prospect Alvo"
+                    : resolvedPipeId === "sales"
+                      ? "Reunião Agendada"
+                      : "Novo Lead")
+              : rawStageVal;
 
           return {
             ...item,
@@ -1168,9 +1181,10 @@ export function useData() {
             email,
             whatsapp,
             value: Number(item.value || item.Valor) || 0,
-            stage: item.stage || item["Fase / Etapa"] || "Leads",
+            stage: resolvedStageVal,
             owner: item.owner || item.Responsável || "Inbound LP",
-            ...(resolvedPipeId ? { pipelineId: resolvedPipeId, pipeline_id: resolvedPipeId } : {}),
+            pipelineId: resolvedPipeId,
+            pipeline_id: resolvedPipeId,
             ...(item.dataTransferencia || item.data_transferencia ? { dataTransferencia: item.dataTransferencia || item.data_transferencia } : {}),
             ...(item.dataMovimentacao || item.data_movimentacao ? { dataMovimentacao: item.dataMovimentacao || item.data_movimentacao } : {}),
             source,

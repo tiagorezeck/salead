@@ -580,12 +580,17 @@ export function DeepFindSurveyViewer({
       // 5. Envia para os endpoints do servidor (espera curta para não travar a tela final) e sincroniza Sheets/Drive em fila sequencial
       try {
         const leadPayload = {
+          id: routedFullLead?.id || undefined,
           pageId: targetLpId || survey.id || "survey_page",
+          landingPageId: targetLpId || survey.id || "survey_page",
           pageTitle: targetLpTitle || survey.name || "Pesquisa",
           name: contactInfo.name || targetLead?.name || "",
           whatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
           email: contactInfo.email || targetLead?.email || "",
           company: companyFinal,
+          pipelineId: routedFullLead?.pipelineId,
+          stage: routedFullLead?.stage,
+          owner: routedFullLead?.owner,
           score: score,
           minScore: minScoreCode,
           minQualification: minQualificationObj,
@@ -597,18 +602,24 @@ export function DeepFindSurveyViewer({
 
         const surveyResponsePayload = {
           surveyId: survey.id || "pesquisa_custom",
-          leadId: targetLead?.id || leadId || null,
+          leadId: routedFullLead?.id || targetLead?.id || leadId || null,
           leadForm: {
+            id: routedFullLead?.id || targetLead?.id || leadId || undefined,
             name: contactInfo.name || targetLead?.name || "",
             whatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
             email: contactInfo.email || targetLead?.email || "",
-            company: contactInfo.company || targetLead?.company || ""
+            company: companyFinal
           },
           answers: finalAnswers,
           score,
           duration: 0,
           extraPayload: {
             surveyName: survey.name,
+            landingPageId: targetLpId || undefined,
+            pageTitle: targetLpTitle || survey.name,
+            pipelineId: routedFullLead?.pipelineId,
+            stage: routedFullLead?.stage,
+            owner: routedFullLead?.owner,
             score,
             temperature: minProfile.temperatura,
             minProfile,
@@ -655,25 +666,24 @@ export function DeepFindSurveyViewer({
               questions: questions.map(q => ({ id: q.id, question: String((q as any).question || (q as any).title || "") })),
             });
           } catch {}
-          if (targetLpId || targetLpTitle) {
-            try {
-              await submitLpLeadToDrive({
-                requestId: `lp_${targetLpId || "p"}_${Date.now().toString(36)}`,
-                landingPageId: targetLpId,
-                landingPageTitle: targetLpTitle || "Landing Page",
-                name: contactInfo.name || targetLead?.name || "",
-                email: contactInfo.email || targetLead?.email || "",
-                whatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
-                company: companyFinal,
-                source: effectiveSource,
-                pipelineId: routedFullLead?.pipelineId,
-                stage: routedFullLead?.stage,
-                owner: routedFullLead?.owner,
-                temperature: minProfile.temperatura,
-                answers: finalAnswers,
-              });
-            } catch {}
-          }
+          try {
+            await submitLpLeadToDrive({
+              id: routedFullLead?.id || undefined,
+              requestId: `lp_${targetLpId || survey.id || "srv"}_${Date.now().toString(36)}`,
+              landingPageId: targetLpId || survey.id || "survey_page",
+              landingPageTitle: targetLpTitle || survey.name || "Pesquisa",
+              name: contactInfo.name || targetLead?.name || "",
+              email: contactInfo.email || targetLead?.email || "",
+              whatsapp: contactInfo.whatsapp || targetLead?.whatsapp || "",
+              company: companyFinal,
+              source: effectiveSource,
+              pipelineId: routedFullLead?.pipelineId,
+              stage: routedFullLead?.stage,
+              owner: routedFullLead?.owner,
+              temperature: minProfile.temperatura,
+              answers: finalAnswers,
+            });
+          } catch {}
         })();
 
         // Aguarda no máximo 350ms pelas rotas rápidas da API (keepalive garante entrega em background) para exibir a tela de agradecimento sem travar

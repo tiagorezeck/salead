@@ -732,6 +732,15 @@ function doPost(e) {
       var isTestMode = (payload.isTest === true || lead.isTest === true || (payload.data && payload.data.isTest === true));
       var lpTitle = lead.landingPageTitle || lead.pageTitle || "Landing Page";
       var lpId = lead.landingPageId || lead.pageId || "";
+      var resolvedLeadPipe = String(lead.pipelineId || lead.pipeline_id || "").trim() || (
+        String(lead.temperature || "").toLowerCase().indexOf("quente") !== -1 ? "sdr" :
+        String(lead.temperature || "").toLowerCase().indexOf("morno") !== -1 ? "bdr" : "prospection"
+      );
+      var rawLeadStage = String(lead.stage || "").trim();
+      var rawLeadStageLow = rawLeadStage.toLowerCase();
+      var resolvedLeadStage = (!rawLeadStage || rawLeadStageLow === "leads" || rawLeadStageLow === "lead" || rawLeadStageLow === "oportunidade" || rawLeadStageLow === "novo")
+        ? (resolvedLeadPipe === "sdr" ? "Lead/Oportunidade Recebida" : resolvedLeadPipe === "bdr" ? "Prospect Alvo" : resolvedLeadPipe === "sales" ? "Reunião Agendada" : "Novo Lead")
+        : rawLeadStage;
 
       if (isTestMode) {
         var testSheet = getOrCreateSheet(spreadsheet, "leadtest", [
@@ -761,10 +770,10 @@ function doPost(e) {
         ]);
         mainLeadsSheet.appendRow([
           leadId, lead.name || "", lead.company || "", lead.email || "", lead.whatsapp || "",
-          Number(lead.value || 0), lead.stage || "Leads", lead.owner || "", lead.temperature || "Quente",
+          Number(lead.value || 0), resolvedLeadStage, lead.owner || "Inbound LP", lead.temperature || "Quente",
           lead.source || ("LP: " + lpTitle), Number(lead.score || 85),
           "LP, " + lpTitle, isoNow, "Capturado via Landing Page: " + lpTitle,
-          lead.pipelineId || "prospection", ""
+          resolvedLeadPipe, ""
         ]);
 
         updateLandingPageLeadCount(spreadsheet, lpId, lpTitle);
@@ -781,9 +790,9 @@ function doPost(e) {
         email: lead.email || "",
         whatsapp: lead.whatsapp || "",
         value: Number(lead.value || 0),
-        stage: lead.stage || "Leads",
+        stage: resolvedLeadStage,
         owner: lead.owner || "Inbound LP",
-        pipelineId: lead.pipelineId || "prospection",
+        pipelineId: resolvedLeadPipe,
         source: lead.source || ("LP: " + lpTitle),
         classification: isTestMode ? "Lead Teste" : "Lead",
         temperature: lead.temperature || "Quente",
@@ -4528,8 +4537,17 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
         if (env.isTest || ld.isTest) {
           lpTestRows.push([nowFmt, leadId, lpTitle, lpId, ld.name || "", ld.whatsapp || "", ld.email || "", ld.company || "", ld.source || "Landing Page (Teste)", utm.utm_source || utm.source || "", utm.utm_medium || utm.medium || "", utm.utm_campaign || utm.campaign || "", ansStr, "Lead de Teste"]);
         } else {
+          var ldPipe = String(ld.pipelineId || ld.pipeline_id || "").trim() || (
+            String(ld.temperature || "").toLowerCase().indexOf("quente") !== -1 ? "sdr" :
+            String(ld.temperature || "").toLowerCase().indexOf("morno") !== -1 ? "bdr" : "prospection"
+          );
+          var ldRawStage = String(ld.stage || "").trim();
+          var ldStageLow = ldRawStage.toLowerCase();
+          var ldStage = (!ldRawStage || ldStageLow === "leads" || ldStageLow === "lead" || ldStageLow === "oportunidade" || ldStageLow === "novo")
+            ? (ldPipe === "sdr" ? "Lead/Oportunidade Recebida" : ldPipe === "bdr" ? "Prospect Alvo" : ldPipe === "sales" ? "Reunião Agendada" : "Novo Lead")
+            : ldRawStage;
           lpRows.push([nowFmt, leadId, lpTitle, lpId, ld.name || "", ld.whatsapp || "", ld.email || "", ld.company || "", ld.source || "Landing Page", utm.utm_source || utm.source || "", utm.utm_medium || utm.medium || "", utm.utm_campaign || utm.campaign || "", ansStr, "Novo Lead"]);
-          mainLeadRows.push([leadId, ld.name || "", ld.company || "", ld.email || "", ld.whatsapp || "", Number(ld.value || 0), ld.stage || "Leads", ld.owner || "", ld.temperature || "Quente", ld.source || ("LP: " + lpTitle), Number(ld.score || 85), "LP, " + lpTitle, nowIso, "Capturado via Inbox LP: " + lpTitle, ld.pipelineId || "prospection", ""]);
+          mainLeadRows.push([leadId, ld.name || "", ld.company || "", ld.email || "", ld.whatsapp || "", Number(ld.value || 0), ldStage, ld.owner || "Inbound LP", ld.temperature || "Quente", ld.source || ("LP: " + lpTitle), Number(ld.score || 85), "LP, " + lpTitle, nowIso, "Capturado via Inbox LP: " + lpTitle, ldPipe, ""]);
           var exLeadIdx = dbObj.leads.findIndex(function(item) { return item && item.id === leadId; });
           var leadRec = {
             id: leadId,
@@ -4538,9 +4556,9 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
             email: ld.email || "",
             whatsapp: ld.whatsapp || "",
             value: Number(ld.value || 0),
-            stage: ld.stage || "Leads",
+            stage: ldStage,
             owner: ld.owner || "Inbound LP",
-            pipelineId: ld.pipelineId || "prospection",
+            pipelineId: ldPipe,
             source: ld.source || ("LP: " + lpTitle),
             classification: "Lead",
             temperature: ld.temperature || "Quente",
