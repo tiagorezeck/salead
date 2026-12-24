@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 import { GDriveSettingsModal } from "@/components/crm/gdrive-settings-modal";
 import { AISettingsModal } from "@/components/automation/ai-settings-modal";
 import { ExternalIntegrationsPanel } from "@/components/settings/ExternalIntegrationsPanel";
+import { PWAInstallSettingsCard } from "@/components/pwa-install-button";
 import { useAIConfig } from "@/hooks/useAIConfig";
 import { useBrandStore, LOGO_EDITOR_ENABLED } from "@/lib/brand-store";
 import { getDriveConfig, initializeSharedDriveConfig, type DriveConfig } from "@/services/googleDriveDatabaseService";
@@ -226,21 +227,25 @@ function SettingsIndexPage() {
 
   if (currentUser && !isAdmin) {
     return (
-      <div className="p-8 max-w-lg mx-auto text-center space-y-4 my-16 bg-card border border-destructive/20 rounded-3xl shadow-xl animate-in fade-in duration-300">
-        <div className="h-12 w-12 rounded-2xl bg-destructive/10 text-destructive flex items-center justify-center mx-auto">
-          <Shield className="h-6 w-6" />
+      <div className="p-6 md:p-8 max-w-2xl mx-auto space-y-6 my-12 animate-in fade-in duration-300">
+        <div className="p-8 text-center space-y-4 bg-card border border-destructive/20 rounded-3xl shadow-xl">
+          <div className="h-12 w-12 rounded-2xl bg-destructive/10 text-destructive flex items-center justify-center mx-auto">
+            <Shield className="h-6 w-6" />
+          </div>
+          <h2 className="font-display font-bold text-xl text-foreground">Acesso Restrito ao Gestor</h2>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            O painel de configurações gerais, integrações, Google Drive, inteligência artificial e funis é restrito aos administradores do sistema.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate({ to: "/app/dashboard" })}
+            className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-bold text-xs uppercase tracking-wider shadow-sm hover:opacity-90 cursor-pointer"
+          >
+            Voltar ao Dashboard
+          </button>
         </div>
-        <h2 className="font-display font-bold text-xl text-foreground">Acesso Restrito ao Gestor</h2>
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          O painel de configurações gerais, integrações, Google Drive, inteligência artificial e funis é restrito aos administradores do sistema.
-        </p>
-        <button
-          type="button"
-          onClick={() => navigate({ to: "/app/dashboard" })}
-          className="px-6 py-2.5 rounded-xl bg-primary text-primary-foreground font-bold text-xs uppercase tracking-wider shadow-sm hover:opacity-90 cursor-pointer"
-        >
-          Voltar ao Dashboard
-        </button>
+
+        <PWAInstallSettingsCard />
       </div>
     );
   }
@@ -1112,6 +1117,8 @@ function SettingsIndexPage() {
           </div>
         </div>
       )}
+
+      <PWAInstallSettingsCard />
 
       {activeModal === "pipelines" && (
         <PipelineManagerModal pipelines={pipelines} onAdd={addPipeline} onUpdate={updatePipeline} onDelete={deletePipeline} onClose={() => setActiveModal(null)} />

@@ -18,6 +18,7 @@ import { useBrandStore, LOGO_EDITOR_ENABLED } from "@/lib/brand-store";
 import { GlobalDateFilter } from "./date-filter";
 import { useDriveSync } from "@/hooks/use-drive-sync";
 import { useAutomationRuntime } from "@/hooks/use-automation-runtime";
+import { PWAInstallButton, PWAInstallPopup } from "./pwa-install-button";
 import { SYSTEM_MODULES, DEFAULT_ROLE_MODULES } from "@/data/mock";
 import { startOfMonth, endOfMonth } from "date-fns";
 
@@ -432,6 +433,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           {/* Espaço flexível */}
           <div className="flex-1" />
 
+          {/* Instalar App (PWA) — oculto automaticamente se já instalado */}
+          <PWAInstallButton />
+
           {/* 4. Drive & Planilha - Restrito ao Administrador / Gestão Geral */}
           {isAdmin && spreadsheetUrl && (
             <a
@@ -691,6 +695,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         {isAdmin && showDriveModal && <GoogleDriveSyncModal isOpen={showDriveModal} onClose={() => setShowDriveModal(false)} />}
         {LOGO_EDITOR_ENABLED && <BrandLogoCustomizerModal />}
       </Suspense>
+
+      <PWAInstallPopup />
 
       <AlertDialog open={showLogoutDialog} onOpenChange={setShowLogoutDialog}>
         <AlertDialogContent className="rounded-[2rem]">

@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { cloudStore, purgeLegacyBusinessLocalStorage } from "@/services/cloudStorageService";
+import { OfflineIndicator } from "@/components/pwa-install-button";
 
 function NotFoundComponent() {
   return (
@@ -89,6 +90,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <Outlet />
+      <OfflineIndicator />
     </QueryClientProvider>
   );
 }
