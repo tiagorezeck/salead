@@ -10,6 +10,7 @@ import {
   Settings, KeyRound
 } from "lucide-react";
 import { useTheme } from "@/hooks/use-theme";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import { 
   useData, 
   type VisibilitySettings, 
@@ -33,6 +34,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { GDriveSettingsModal } from "@/components/crm/gdrive-settings-modal";
 import { AISettingsModal } from "@/components/automation/ai-settings-modal";
+import { ExternalIntegrationsPanel } from "@/components/settings/ExternalIntegrationsPanel";
 import { useAIConfig } from "@/hooks/useAIConfig";
 import { useBrandStore, LOGO_EDITOR_ENABLED } from "@/lib/brand-store";
 import { getDriveConfig, initializeSharedDriveConfig, type DriveConfig } from "@/services/googleDriveDatabaseService";
@@ -181,6 +183,12 @@ function SettingsIndexPage() {
       const base64 = event.target?.result as string;
       setCompany({ ...company, logo: base64 });
       toast.success("Logo atualizada!");
+      void uploadImageWithDriveFallback(base64, file.name || `empresa_${Date.now()}.png`, "Cadastros/Empresa", file.type).then((up) => {
+        if (up.storedInDrive && up.url) {
+          setCompany({ ...company, logo: up.url });
+          toast.success("Logo salva em SALEAD/Midia/Cadastros/Empresa!");
+        }
+      });
     };
     reader.readAsDataURL(file);
   };
@@ -885,6 +893,9 @@ function SettingsIndexPage() {
                 <span className="text-[11px] text-muted-foreground font-mono">Calendar API</span>
               </div>
             </div>
+          </div>
+          <div className="mt-6">
+            <ExternalIntegrationsPanel />
           </div>
         </div>
       )}

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { InlineEditableText } from "./InlineEditableText";
 import { toast } from "sonner";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 
 interface HeaderNavbarProps {
   config?: HeaderNavConfig;
@@ -115,6 +116,15 @@ export const HeaderNavbar: React.FC<HeaderNavbarProps> = ({
         updateConfig({
           logoImageUrl: dataUrl,
           logoType: config.logoType === "text" ? "image" : config.logoType,
+        });
+        void uploadImageWithDriveFallback(dataUrl, file.name || `logo_${Date.now()}.png`, "Logos", file.type).then((up) => {
+          if (up.storedInDrive && up.url) {
+            updateConfig({
+              logoImageUrl: up.url,
+              logoType: config.logoType === "text" ? "image" : config.logoType,
+            });
+            toast.success("Logo salva em SALEAD/Midia/Logos!");
+          }
         });
       }
     };

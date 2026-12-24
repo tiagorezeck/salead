@@ -18,6 +18,7 @@ import { TrackingPanel } from "@/modules/landing-pages/components/TrackingPanel"
 import { buildShortLpUrl } from "@/lib/lp-short-links";
 import { useLPVisualHistory } from "./visual-canvas/useLPVisualHistory";
 import { InteractiveVisualCanvas } from "./visual-canvas/InteractiveVisualCanvas";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import { LayersPanel } from "./visual-canvas/LayersPanel";
 import { AIEstrategistaPanel } from "./visual-canvas/AIEstrategistaPanel";
 import { LANAgentWidget } from "./lan-agent/LANAgentWidget";
@@ -179,8 +180,16 @@ export function LPEditor({ lp, onClose, onSave }: LPEditorProps) {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
-        fileUploadCallbackRef.current?.(reader.result);
+        const dataUrl = reader.result;
+        const cb = fileUploadCallbackRef.current;
+        cb?.(dataUrl);
         toast.success("Imagem carregada com sucesso!");
+        void uploadImageWithDriveFallback(dataUrl, file.name || `lp_${Date.now()}.jpg`, "LPs", file.type).then((up) => {
+          if (up.storedInDrive && up.url) {
+            cb?.(up.url);
+            toast.success("Imagem salva em SALEAD/Midia/LPs!");
+          }
+        });
       }
     };
     reader.readAsDataURL(file);

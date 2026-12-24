@@ -610,23 +610,24 @@ export async function fetchFromGoogleDrive<T>(
   }
 }
 
-// SALVAMENTO ATÔMICO INDIVIDUAL DE 1 LANDING PAGE NO SHEETS + DRIVE + CACHE (< 1.5s)
+// SALVAMENTO ATÔMICO INDIVIDUAL DE 1 LANDING PAGE NO DRIVE + INBOX -> SHEETS (COM FILA INDEXEDDB)
 export const saveLandingPageToDrive = async (
   landingPage: any
-): Promise<{ supported: boolean; landingPage?: any }> => {
+): Promise<{
+  supported: boolean;
+  queuedOffline?: boolean;
+  queuedInInbox?: boolean;
+  requestId?: string;
+  landingPage?: any;
+}> => {
   if (!landingPage || typeof landingPage !== "object") {
     return { supported: false };
   }
+  const reqId = generateRequestId("lp");
+  const cfg = getDriveConfig();
   const cleanUrl = cleanWebAppUrl(
-    getDriveConfig().webappUrl || getGlobalGasConfig().WEBAPP_URL
+    cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
   );
-  if (!cleanUrl) return { supported: false };
-
-  // Se já sabemos nesta sessão que o GAS implantado é legado (< v3.2), não envia SAVE_LANDING_PAGE
-  // pois scripts antigos caem no branch "save" padrão e gravam chaves soltas na raiz do JSON.
-  if (detectedGasVersion === "legacy") {
-    return { supported: false };
-  }
 
   const activeModel =
     landingPage.hero?.model ||
@@ -647,11 +648,41 @@ export const saveLandingPageToDrive = async (
     updated_at: ts,
   };
 
+  const reqPayload = {
+    action: "SAVE_LANDING_PAGE",
+    requestId: reqId,
+    fastIngest: true,
+    landingPage: normalizedLp,
+  };
+
+  const queueLpOffline = async (reason: string) => {
+    await enqueueOfflineRequest({
+      action: "SAVE_LANDING_PAGE",
+      label: `LP: ${normalizedLp.title || normalizedLp.name || normalizedLp.slug || normalizedLp.id || "Landing Page"}`,
+      payload: reqPayload,
+      requestId: reqId,
+      targetUrl: cleanUrl || undefined,
+      apiToken: cfg.apiToken || undefined,
+      lastError: reason,
+    });
+  };
+
+  if (!cleanUrl) {
+    await queueLpOffline("URL do Apps Script ainda não configurada.");
+    return { supported: false, queuedOffline: true, requestId: reqId };
+  }
+
+  // Se já sabemos nesta sessão que o GAS implantado é legado (< v3.2), não envia SAVE_LANDING_PAGE
+  // pois scripts antigos caem no branch "save" padrão e gravam chaves soltas na raiz do JSON.
+  if (detectedGasVersion === "legacy") {
+    return { supported: false };
+  }
+
   try {
     const res = await executeDriveRequest({
       targetUrl: cleanUrl,
-      action: "SAVE_LANDING_PAGE",
-      landingPage: normalizedLp,
+      apiToken: cfg.apiToken || undefined,
+      ...reqPayload,
     });
 
     const returnedLp = res?.landingPage || res?.lp || res?.page;
@@ -660,21 +691,34 @@ export const saveLandingPageToDrive = async (
       ((normalizedLp.id && returnedLp.id === normalizedLp.id) ||
         (normalizedLp.slug && returnedLp.slug === normalizedLp.slug));
 
-    if (res && (res.status === "success" || res.success) && isMatchReturned) {
-      detectedGasVersion = "3.2-FastSheets";
+    if (res && (res.status === "success" || res.success) && (isMatchReturned || res.queued === true)) {
+      detectedGasVersion = res.mode === "inbox_lock_free" ? "4.1-InboxLP" : "3.2-FastSheets";
       saveDriveConfig(
         { lastSyncTimestamp: Date.now(), syncStatus: "synced" },
         false
       );
-      return { supported: true, landingPage: returnedLp };
+      return {
+        supported: true,
+        queuedInInbox: Boolean(res.queued),
+        requestId: reqId,
+        landingPage: returnedLp || normalizedLp,
+      };
+    }
+
+    if (res?.status === "busy") {
+      await queueLpOffline("Servidor Google Apps Script ocupado (429).");
+      return { supported: false, queuedOffline: true, requestId: reqId };
     }
 
     // Old Code.gs without SAVE_LANDING_PAGE returns dump/save ack without matching landingPage
     detectedGasVersion = "legacy";
     return { supported: false };
   } catch (err: any) {
-    if (err?.isBusy) throw err;
-    return { supported: false };
+    await queueLpOffline(String(err?.message || "Falha de conexão ao salvar LP."));
+    if (err?.isBusy) {
+      return { supported: false, queuedOffline: true, requestId: reqId };
+    }
+    return { supported: false, queuedOffline: true, requestId: reqId };
   }
 };
 
@@ -1211,14 +1255,14 @@ export const deleteSystemCheckpoint = (id: string): void => {
   inMemoryCheckpoints = inMemoryCheckpoints.filter((c) => c.id !== id);
 };
 
-// UPLOAD DE MÍDIA / IMAGEM (BASE64)
+// UPLOAD DE MÍDIA / IMAGEM (BASE64) PARA SALEAD/Midia/<categoria>
 export const uploadMediaToDrive = async (
   url: string,
   base64Data: string,
   fileName: string,
   category: string = "Geral",
   mimeType: string = "image/jpeg"
-): Promise<{ fileId: string; url: string }> => {
+): Promise<{ fileId: string; url: string; folderPath?: string; driveUrl?: string }> => {
   const cleanUrl = cleanWebAppUrl(
     url || getDriveConfig().webappUrl || getGlobalGasConfig().WEBAPP_URL
   );
@@ -1234,7 +1278,121 @@ export const uploadMediaToDrive = async (
   });
 
   if (res.status === "error") throw new Error(res.message);
-  return { fileId: res.fileId, url: res.url };
+  return {
+    fileId: res.fileId,
+    url: res.url,
+    folderPath: res.folderPath,
+    driveUrl: res.driveUrl,
+  };
+};
+
+// Upload inteligente: grava em SALEAD/Midia/<categoria> quando conectado ao Drive e
+// devolve link leve público; caso desconectado/offline, mantém DataURL sem quebrar o fluxo.
+export const uploadImageWithDriveFallback = async (
+  dataUrl: string,
+  fileName: string,
+  category: string = "Geral",
+  mimeType?: string
+): Promise<{ url: string; storedInDrive: boolean; folderPath?: string }> => {
+  if (!dataUrl || !dataUrl.startsWith("data:")) {
+    return { url: dataUrl, storedInDrive: false };
+  }
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL);
+  if (!cleanUrl) {
+    return { url: dataUrl, storedInDrive: false };
+  }
+  try {
+    const detectedMime =
+      mimeType ||
+      (dataUrl.match(/^data:([^;,]+)/)?.[1] || "image/jpeg");
+    const safeFileName = (fileName || `img_${Date.now()}.jpg`).replace(
+      /[^a-zA-Z0-9À-ÿ._-]/g,
+      "_"
+    );
+    const res = await uploadMediaToDrive(
+      cleanUrl,
+      dataUrl,
+      safeFileName,
+      category,
+      detectedMime
+    );
+    if (res?.url) {
+      return {
+        url: res.url,
+        storedInDrive: true,
+        folderPath: res.folderPath || `SALEAD/Midia/${category}`,
+      };
+    }
+  } catch {}
+  return { url: dataUrl, storedInDrive: false };
+};
+
+export interface ArchiveSheetInfo {
+  name: string;
+  label: string;
+  rows: number;
+  threshold: number;
+  nearLimit: boolean;
+}
+
+export interface ArchiveStatusResult {
+  status: string;
+  threshold: number;
+  mediaFolderUrl: string;
+  archiveFolderUrl: string;
+  sheets: ArchiveSheetInfo[];
+}
+
+export const getArchiveStatus = async (override?: {
+  targetUrl?: string;
+  apiToken?: string;
+}): Promise<ArchiveStatusResult | null> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    override?.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) return null;
+  try {
+    const res = await executeDriveRequest({
+      targetUrl: cleanUrl,
+      apiToken: override?.apiToken ?? cfg.apiToken,
+      action: "ARCHIVE_STATUS",
+    });
+    if (!res || res.status === "error" || !Array.isArray(res.sheets)) return null;
+    return {
+      status: res.status || "success",
+      threshold: Number(res.threshold) || 50000,
+      mediaFolderUrl: res.mediaFolderUrl || "",
+      archiveFolderUrl: res.archiveFolderUrl || "",
+      sheets: res.sheets,
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const rotateHeavySheetsNow = async (options?: {
+  threshold?: number;
+  force?: boolean;
+  targetUrl?: string;
+  apiToken?: string;
+}): Promise<any> => {
+  const cfg = getDriveConfig();
+  const cleanUrl = cleanWebAppUrl(
+    options?.targetUrl || cfg.webappUrl || getGlobalGasConfig().WEBAPP_URL
+  );
+  if (!cleanUrl) {
+    throw new Error("Configure a URL do Google Apps Script antes de arquivar abas.");
+  }
+  return await executeDriveRequest({
+    targetUrl: cleanUrl,
+    apiToken: options?.apiToken ?? cfg.apiToken,
+    action: "ROTATE_HEAVY_SHEETS",
+    threshold: options?.threshold || 50000,
+    force: Boolean(options?.force),
+    timeoutMs: 55000,
+  });
 };
 
 export const getSpreadsheetExportUrl = (

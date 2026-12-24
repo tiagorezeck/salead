@@ -3,6 +3,7 @@ import { X, Save, Package, Image as ImageIcon, DollarSign, TrendingUp, Link as L
 import { type Product, type Strategy } from "@/data/mock";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 
 interface ProductModalProps {
   product?: Partial<Product>;
@@ -37,8 +38,14 @@ export function ProductModal({ product, allProducts, onClose, onSave }: ProductM
     const reader = new FileReader();
     reader.onload = (event) => {
       const base64 = event.target?.result as string;
-      setForm({ ...form, imageUrl: base64 });
+      setForm((prev) => ({ ...prev, imageUrl: base64 }));
       toast.success("Imagem carregada com sucesso!");
+      void uploadImageWithDriveFallback(base64, file.name || `produto_${Date.now()}.jpg`, "Produtos", file.type).then((up) => {
+        if (up.storedInDrive && up.url) {
+          setForm((prev) => ({ ...prev, imageUrl: up.url }));
+          toast.success("Imagem do produto salva em SALEAD/Midia/Produtos!");
+        }
+      });
     };
     reader.readAsDataURL(file);
   };

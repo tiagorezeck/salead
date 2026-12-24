@@ -524,6 +524,91 @@ class CloudStorageService {
           });
         } catch {}
       }
+      this.scheduleIntegrationsSync();
+    }
+  }
+
+  private integrationsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private isSyncingIntegrations = false;
+
+  private scheduleIntegrationsSync(): void {
+    if (typeof window === "undefined") return;
+    if (this.integrationsSyncTimer) clearTimeout(this.integrationsSyncTimer);
+    this.integrationsSyncTimer = setTimeout(() => {
+      void this.syncIntegrationsLeadsToServer();
+    }, 1200);
+  }
+
+  async syncIntegrationsLeadsToServer(): Promise<void> {
+    if (typeof window === "undefined" || this.isSyncingIntegrations) return;
+    if (!Array.isArray(this.db.leads)) return;
+    this.isSyncingIntegrations = true;
+    try {
+      const resp = await fetch("/api/integrations/leads-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leads: this.db.leads }),
+      });
+      if (!resp.ok) return;
+      const json = await resp.json();
+      const inbound: any[] = Array.isArray(json?.inboundInbox) ? json.inboundInbox : [];
+      if (inbound.length > 0) {
+        const ackIds: string[] = [];
+        this.mutate((draft) => {
+          const list: any[] = Array.isArray(draft.leads) ? [...draft.leads] : [];
+          for (const item of inbound) {
+            if (!item || !item.inboxId || !item.payload) continue;
+            ackIds.push(String(item.inboxId));
+            if (item.kind === "create_lead") {
+              const p = item.payload;
+              const pEmail = String(p.email || "").trim().toLowerCase();
+              const pPhone = String(p.whatsapp || "").replace(/\D/g, "");
+              let idx = list.findIndex((l) => l && l.id === p.id);
+              if (idx < 0 && pEmail) {
+                idx = list.findIndex((l) => String(l?.email || "").trim().toLowerCase() === pEmail);
+              }
+              if (idx < 0 && pPhone.length >= 10) {
+                idx = list.findIndex((l) => {
+                  const sp = String(l?.whatsapp || "").replace(/\D/g, "");
+                  return sp.length >= 10 && sp.slice(-9) === pPhone.slice(-9);
+                });
+              }
+              if (idx >= 0) {
+                list[idx] = {
+                  ...list[idx],
+                  ...p,
+                  id: list[idx].id,
+                  source: list[idx].source || p.source,
+                  tags: Array.from(new Set([...(list[idx].tags || []), ...(p.tags || [])])),
+                };
+              } else {
+                list.unshift(p);
+              }
+            } else if (item.kind === "update_stage") {
+              const idx = list.findIndex((l) => l && l.id === item.payload.id);
+              if (idx >= 0 && item.payload.stage) {
+                list[idx] = {
+                  ...list[idx],
+                  stage: item.payload.stage,
+                  dataMovimentacao: item.payload.updatedAt || new Date().toISOString(),
+                };
+              }
+            }
+          }
+          draft.leads = list;
+        });
+        if (ackIds.length > 0) {
+          await fetch("/api/integrations/inbox/ack", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ inboxIds: ackIds }),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Silencioso para não interromper UX
+    } finally {
+      this.isSyncingIntegrations = false;
     }
   }
 
@@ -844,6 +929,7 @@ class CloudStorageService {
     if (Array.isArray(payload.agendaEvents) && !this.status.pendingWrite) {
       this.syncAgendaToServer().catch(() => {});
     }
+    this.scheduleIntegrationsSync();
   }
 
   async syncAgendaToServer(): Promise<void> {
@@ -1563,6 +1649,12 @@ class CloudStorageService {
           }
           this.emit(true);
           return true;
+        }
+
+        if (driveRes.queuedOffline) {
+          this.status.lastError = "LP salva na fila offline (IndexedDB) e será enviada ao Inbox/Sheets automaticamente.";
+          this.emit(false);
+          return false;
         }
 
         // Fallback caso o Code.gs do usuário ainda seja antigo (< v3.2):

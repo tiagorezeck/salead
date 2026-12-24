@@ -16,6 +16,8 @@ import {
   Laptop,
   ShoppingBag,
 } from "lucide-react";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
+import { toast } from "sonner";
 
 interface ImagePickerModalProps {
   isOpen: boolean;
@@ -226,9 +228,22 @@ export const ImagePickerModal: React.FC<ImagePickerModalProps> = ({
             const fallbackJpeg = compressed.startsWith("data:image/webp")
               ? compressed
               : canvas.toDataURL("image/jpeg", 0.78);
-            setSelectedUrl(fallbackJpeg.length < dataUrl.length ? fallbackJpeg : dataUrl);
+            const finalData = fallbackJpeg.length < dataUrl.length ? fallbackJpeg : dataUrl;
+            setSelectedUrl(finalData);
+            void uploadImageWithDriveFallback(finalData, file.name || `lp_${Date.now()}.webp`, "LPs").then((up) => {
+              if (up.storedInDrive && up.url) {
+                setSelectedUrl(up.url);
+                toast.success("Imagem salva em SALEAD/Midia/LPs!");
+              }
+            });
           } else {
             setSelectedUrl(dataUrl);
+            void uploadImageWithDriveFallback(dataUrl, file.name || `lp_${Date.now()}.jpg`, "LPs").then((up) => {
+              if (up.storedInDrive && up.url) {
+                setSelectedUrl(up.url);
+                toast.success("Imagem salva em SALEAD/Midia/LPs!");
+              }
+            });
           }
         } catch {
           setSelectedUrl(dataUrl);

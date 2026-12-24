@@ -8,6 +8,7 @@ import { UserGoalsModal } from "@/components/crm/user-goals-modal";
 import { toast } from "sonner";
 import { getRegisteredUsers, saveRegisteredUsers, approveUserAccess, registerNewUser } from "@/lib/auth-service";
 import { cloudStore } from "@/services/cloudStorageService";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 
 export const Route = createFileRoute("/app/users")({
   component: UsersPage,
@@ -71,8 +72,15 @@ function UsersPage() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (event) => {
-      setForm(prev => ({ ...prev, avatarUrl: event.target?.result as string }));
+      const dataUrl = event.target?.result as string;
+      setForm(prev => ({ ...prev, avatarUrl: dataUrl }));
       toast.success("Foto carregada!");
+      void uploadImageWithDriveFallback(dataUrl, file.name || `usuario_${Date.now()}.jpg`, "Cadastros/Usuarios", file.type).then((up) => {
+        if (up.storedInDrive && up.url) {
+          setForm(prev => ({ ...prev, avatarUrl: up.url }));
+          toast.success("Foto salva em SALEAD/Midia/Cadastros/Usuarios!");
+        }
+      });
     };
     reader.readAsDataURL(file);
   };

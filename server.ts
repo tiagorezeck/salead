@@ -6,6 +6,7 @@ import { generateHighConversionLP, detectArchetype, type LPGenerationParams } fr
 import {
   clearAllServerDataCaches,
   cometLpRouter,
+  flushServerGasOutbox,
   invalidateCloudDbCache,
   removeLandingPagesFromServerDisk,
   removeLeadsFromServerDisk,
@@ -14,6 +15,7 @@ import {
 } from "./src/components/marketing/comet-lp/server/cometRoutes";
 import { GLOBAL_GAS_CONFIG, normalizeGasUrl, setGlobalGasConfig } from "./src/config/gasConfig";
 import { validateGoogleAppsScriptHost, validateSafePublicHttpUrl } from "./src/lib/server-ssrf";
+import { externalIntegrationsRouter } from "./src/lib/external-integrations-server";
 
 const app = express();
 const PORT = 3000;
@@ -41,6 +43,7 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 app.use(cometLpRouter);
+app.use(externalIntegrationsRouter);
 
 // Lazy initialization of GoogleGenAI
 function getGenAI(): GoogleGenAI | null {
@@ -183,6 +186,9 @@ app.get("/api/server-config", (_req, res) => {
 app.post("/api/server-config", (req, res) => {
   try {
     const merged = persistServerDriveConfig(req.body || {});
+    if (merged.webappUrl) {
+      setImmediate(() => { flushServerGasOutbox().catch(() => {}); });
+    }
     res.json({ success: true, config: merged });
   } catch (err: any) {
     console.error("Error saving server-config:", err);
@@ -198,6 +204,9 @@ app.get("/api/system/drive-config", (_req, res) => {
 app.post("/api/system/drive-config", (req, res) => {
   try {
     const merged = persistServerDriveConfig(req.body || {});
+    if (merged.webappUrl) {
+      setImmediate(() => { flushServerGasOutbox().catch(() => {}); });
+    }
     res.json({ success: true, config: merged });
   } catch (err: any) {
     console.error("Error saving drive_config.json:", err);

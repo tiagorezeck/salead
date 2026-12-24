@@ -24,6 +24,7 @@ const ROOT_FOLDER_NAME = "SALEAD";
 const DATA_FOLDER_NAME = "AppDatabase_Data";
 const BACKUP_FOLDER_NAME = "Backups";
 const MEDIA_FOLDER_NAME = "Midia";
+const ARCHIVE_FOLDER_NAME = "Arquivo_Historico";
 const INBOX_FOLDER_NAME = "Inbox";
 const INBOX_DONE_FOLDER_NAME = "Processados";
 const INBOX_ERROR_FOLDER_NAME = "Erros";
@@ -40,6 +41,7 @@ const SURVEY_CACHE_PREFIX = "SALEAD_SRV_V3_";
 const LP_INDEX_CACHE_KEY = "SALEAD_LP_INDEX_V3";
 const INBOX_IDEMP_PREFIX = "SALEAD_IDEMP_V4_";
 const INBOX_MAX_BATCH = 100;
+const ARCHIVE_ROW_THRESHOLD = 50000;
 const CHUNK_CHAR_SIZE = 65000;
 const MAX_CHUNKS = 45;
 const CACHE_TTL_SECONDS = 1800; // 30 minutos para DB completo
@@ -363,10 +365,23 @@ function doPost(e) {
     return jsonResponse(getInboxQueueStatus(getSaleadFolders()));
   }
 
+  if (preAction === "UPLOAD_MEDIA") {
+    return handleFastMediaUpload(payload);
+  }
+
+  if (preAction === "ARCHIVE_STATUS" || preAction === "GET_ARCHIVE_STATUS") {
+    var archFolders = getSaleadFolders();
+    var archSs = getOrCreateSpreadsheet(archFolders.data);
+    return jsonResponse(getArchiveStatusInfo(archFolders, archSs));
+  }
+
   if (
     preAction === "FAST_INGEST" ||
     preAction === "BOOKING_CREATE" ||
     preAction === "FAST_INGEST_BOOKING" ||
+    (preAction === "SAVE_LANDING_PAGE" && payload.fastIngest !== false) ||
+    (preAction === "UPSERT_LANDING_PAGE" && payload.fastIngest !== false) ||
+    (preAction === "SAVE_LP" && payload.fastIngest !== false) ||
     (preAction === "SUBMIT_LP_LEAD" && payload.fastIngest !== false) ||
     (preAction === "SUBMIT_SURVEY_RESPONSE" && payload.fastIngest !== false)
   ) {
@@ -383,6 +398,16 @@ function doPost(e) {
   }
 
   if (!hasLock) {
+    if (
+      preAction === "SAVE_LANDING_PAGE" ||
+      preAction === "UPSERT_LANDING_PAGE" ||
+      preAction === "SAVE_LP" ||
+      preAction === "SUBMIT_LP_LEAD" ||
+      preAction === "SUBMIT_SURVEY_RESPONSE" ||
+      preAction === "BOOKING_CREATE"
+    ) {
+      return handleFastInboxIngest(preAction, payload);
+    }
     return jsonResponse({
       status: "busy",
       statusCode: 429,
@@ -414,6 +439,14 @@ function doPost(e) {
           ? "Gatilho automático do Inbox já está ativo (executa a cada 1 minuto)."
           : "Gatilho automático do Inbox ativado com sucesso (executa a cada 1 minuto)."
       });
+    }
+
+    // 2.3 ROTAÇÃO / ARQUIVAMENTO MANUAL DE ABAS PESADAS (SEPARAÇÃO POR ANO / VOLUME)
+    if (action === "ROTATE_HEAVY_SHEETS" || action === "ARCHIVE_HEAVY_SHEETS") {
+      var maxRowsReq = Math.max(100, Number(payload.threshold) || ARCHIVE_ROW_THRESHOLD);
+      var forceArch = payload.force === true;
+      var rotateResult = rotateAllHeavySheets(spreadsheet, folders, forceArch ? 0 : maxRowsReq);
+      return jsonResponse(rotateResult);
     }
 
     // =========================================================================
@@ -1257,31 +1290,7 @@ function doPost(e) {
     }
 
     if (action === "UPLOAD_MEDIA") {
-      var mediaBase64 = payload.base64Data || payload.base64;
-      if (!mediaBase64) return jsonResponse({ status: "error", message: "Sem dados de mídia." }, 400);
-
-      var category = payload.folderCategory || "Geral";
-      var customName = payload.fileName || ("media_" + formatDate(new Date()) + ".jpg");
-      var mimeTypeStr = payload.mimeType || "image/jpeg";
-
-      if (mediaBase64.indexOf(",") !== -1) {
-        mediaBase64 = mediaBase64.substring(mediaBase64.indexOf(",") + 1);
-      }
-
-      var decodedBlob = Utilities.newBlob(Utilities.base64Decode(mediaBase64), mimeTypeStr, customName);
-      var midiaFolder = getOrCreateFolder(MEDIA_FOLDER_NAME, folder);
-      var catFolder = getOrCreateFolder(category, midiaFolder);
-
-      var newFile = catFolder.createFile(decodedBlob);
-      try { newFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (eS) {}
-
-      var fileId = newFile.getId();
-      return jsonResponse({
-        status: "success",
-        fileId: fileId,
-        url: "https://lh3.googleusercontent.com/d/" + fileId,
-        message: "Arquivo enviado com sucesso para o Drive!"
-      });
+      return handleFastMediaUpload(payload);
     }
 
     // =========================================================================
@@ -3206,21 +3215,46 @@ function syncDataToGoogleSheets(ss, data) {
 // =========================================================================
 // CACHE SERVICE EM CHUNKS (SUPORTA BANCO COMPLETO ACIMA DE 100KB)
 // =========================================================================
+function stripHeavyBase64ForSheet(value) {
+  if (typeof value === "string") {
+    if (value.indexOf("data:image/") === 0 || value.indexOf("data:video/") === 0 || value.indexOf("data:audio/") === 0) {
+      return "[MIDIA_NO_DRIVE_JSON]";
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(stripHeavyBase64ForSheet);
+  }
+  if (value && typeof value === "object") {
+    var out = {};
+    var keys = Object.keys(value);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      out[k] = stripHeavyBase64ForSheet(value[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
 function buildLpRowValues(rawLp) {
   var lp = normalizeLandingPageModel(rawLp);
   var visits = Number(lp.visits || lp.viewsCount || 0);
   var leadsCount = Number(lp.leads || lp.leads_count || 0);
   var conv = visits > 0 ? Math.round((leadsCount / visits) * 100) : 0;
   var heroModel = (lp.hero && lp.hero.model) || lp.heroModel || lp.hero_model || "split_image";
-  var fullJson = "";
+  var lightJson = "";
   try {
-    fullJson = JSON.stringify(lp);
+    // Planilha recebe apenas metadados leves (sem imagens Base64!); JSON completo fica em lp_<id>.json no Drive.
+    var stripped = stripHeavyBase64ForSheet(lp);
+    stripped._lightweightSheetRow = true;
+    lightJson = JSON.stringify(stripped);
   } catch (eSer) {
-    fullJson = "";
+    lightJson = "";
   }
-  var part1 = fullJson.length > 45000 ? fullJson.substring(0, 45000) : fullJson;
-  var part2 = fullJson.length > 45000 ? fullJson.substring(45000, 90000) : "";
-  var part3 = fullJson.length > 90000 ? fullJson.substring(90000, 135000) : "";
+  var part1 = lightJson.length > 45000 ? lightJson.substring(0, 45000) : lightJson;
+  var part2 = lightJson.length > 45000 ? lightJson.substring(45000, 90000) : "";
+  var part3 = lightJson.length > 90000 ? lightJson.substring(90000, 135000) : "";
 
   return [
     lp.id || "",
@@ -3829,6 +3863,7 @@ function getSaleadFolders() {
   var dataFolder = getCachedFolderByProp("SALEAD_PROP_DATA_ID", DATA_FOLDER_NAME, rootFolder);
   var backupFolder = getCachedFolderByProp("SALEAD_PROP_BACKUP_ID", BACKUP_FOLDER_NAME, rootFolder);
   var mediaFolder = getCachedFolderByProp("SALEAD_PROP_MEDIA_ID", MEDIA_FOLDER_NAME, rootFolder);
+  var archiveFolder = getCachedFolderByProp("SALEAD_PROP_ARCHIVE_ID", ARCHIVE_FOLDER_NAME, rootFolder);
   var inboxFolder = getCachedFolderByProp("SALEAD_PROP_INBOX_ID", INBOX_FOLDER_NAME, rootFolder);
   var processedFolder = getCachedFolderByProp("SALEAD_PROP_INBOX_DONE_ID", INBOX_DONE_FOLDER_NAME, inboxFolder);
   var errorsFolder = getCachedFolderByProp("SALEAD_PROP_INBOX_ERR_ID", INBOX_ERROR_FOLDER_NAME, inboxFolder);
@@ -3837,9 +3872,170 @@ function getSaleadFolders() {
     data: dataFolder,
     backup: backupFolder,
     media: mediaFolder,
+    archive: archiveFolder,
     inbox: inboxFolder,
     processed: processedFolder,
     errors: errorsFolder
+  };
+}
+
+function getOrCreateNestedFolder(baseFolder, categoryPath) {
+  var cleanPath = String(categoryPath || "Geral").replace(/\\\\/g, "/");
+  var parts = cleanPath.split("/");
+  var current = baseFolder;
+  for (var i = 0; i < parts.length; i++) {
+    var seg = String(parts[i] || "").trim().replace(/[^a-zA-Z0-9À-ÿ _-]/g, "_").slice(0, 60);
+    if (!seg) continue;
+    current = getOrCreateFolder(seg, current);
+  }
+  return current;
+}
+
+function handleFastMediaUpload(payload) {
+  try {
+    var mediaBase64 = payload.base64Data || payload.base64 || "";
+    if (!mediaBase64) {
+      return jsonResponse({ status: "error", message: "Sem dados de mídia." }, 400);
+    }
+    var category = String(payload.folderCategory || payload.category || "Geral");
+    var rawName = String(payload.fileName || ("media_" + new Date().getTime() + ".jpg"));
+    var safeName = rawName.replace(/[^a-zA-Z0-9À-ÿ._-]/g, "_").slice(0, 100);
+    var mimeTypeStr = String(payload.mimeType || "image/jpeg");
+
+    if (mediaBase64.indexOf(",") !== -1) {
+      var prefixMeta = mediaBase64.substring(0, mediaBase64.indexOf(","));
+      if (prefixMeta.indexOf("data:") === 0 && prefixMeta.indexOf(";") > 5) {
+        mimeTypeStr = prefixMeta.substring(5, prefixMeta.indexOf(";"));
+      }
+      mediaBase64 = mediaBase64.substring(mediaBase64.indexOf(",") + 1);
+    }
+
+    var folders = getSaleadFolders();
+    var targetFolder = getOrCreateNestedFolder(folders.media, category);
+    var decodedBlob = Utilities.newBlob(Utilities.base64Decode(mediaBase64), mimeTypeStr, safeName);
+    var newFile = targetFolder.createFile(decodedBlob);
+    try { newFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (eShare) {}
+
+    var fileId = newFile.getId();
+    return jsonResponse({
+      status: "success",
+      fileId: fileId,
+      folderPath: "SALEAD/Midia/" + category,
+      url: "https://lh3.googleusercontent.com/d/" + fileId,
+      driveUrl: newFile.getUrl(),
+      message: "Imagem salva em SALEAD/Midia/" + category + "!"
+    });
+  } catch (err) {
+    return jsonResponse({ status: "error", statusCode: 500, message: "Erro ao salvar imagem no Drive: " + err.toString() }, 500);
+  }
+}
+
+function getOrCreateYearArchiveSpreadsheet(archiveFolder, yearStr) {
+  var archName = "SALEAD_HISTORICO_" + yearStr;
+  var files = archiveFolder.getFilesByName(archName);
+  if (files.hasNext()) {
+    return SpreadsheetApp.openById(files.next().getId());
+  }
+  var ssNew = SpreadsheetApp.create(archName);
+  try {
+    var fNew = DriveApp.getFileById(ssNew.getId());
+    moveFileToFolderSafe(fNew, archiveFolder, DriveApp.getRootFolder());
+  } catch (eMoveArch) {}
+  return ssNew;
+}
+
+function getArchiveStatusInfo(folders, spreadsheet) {
+  var targets = [
+    { name: "Leads_LandingPages", label: "Leads de LPs" },
+    { name: "Respostas_Gerais", label: "Respostas de Pesquisas" },
+    { name: "leadtest", label: "Leads de Teste" },
+    { name: "Agenda_Agendamentos", label: "Agendamentos" },
+    { name: "Landing_Pages", label: "Índice de LPs" }
+  ];
+  var sheetsInfo = [];
+  for (var i = 0; i < targets.length; i++) {
+    var sh = spreadsheet.getSheetByName(targets[i].name);
+    var rows = sh ? Math.max(0, sh.getLastRow() - 1) : 0;
+    sheetsInfo.push({
+      name: targets[i].name,
+      label: targets[i].label,
+      rows: rows,
+      threshold: ARCHIVE_ROW_THRESHOLD,
+      nearLimit: rows >= Math.floor(ARCHIVE_ROW_THRESHOLD * 0.7)
+    });
+  }
+  return {
+    status: "success",
+    threshold: ARCHIVE_ROW_THRESHOLD,
+    mediaFolderUrl: folders.media ? folders.media.getUrl() : "",
+    archiveFolderUrl: folders.archive ? folders.archive.getUrl() : "",
+    sheets: sheetsInfo
+  };
+}
+
+function rotateSingleSheetIfOversized(spreadsheet, sheetName, headers, minRowsToRotate, folders) {
+  var sh = spreadsheet.getSheetByName(sheetName);
+  if (!sh) return { sheet: sheetName, rotatedRows: 0, skipped: true };
+  var lastRow = sh.getLastRow();
+  var dataRowsCount = Math.max(0, lastRow - 1);
+  if (dataRowsCount <= 0) return { sheet: sheetName, rotatedRows: 0, skipped: true };
+  if (minRowsToRotate > 0 && dataRowsCount < minRowsToRotate) {
+    return { sheet: sheetName, rotatedRows: 0, currentRows: dataRowsCount, skipped: true };
+  }
+
+  var now = new Date();
+  var yearStr = String(now.getFullYear());
+  var monthStr = String(now.getMonth() + 1);
+  if (monthStr.length === 1) monthStr = "0" + monthStr;
+  var archSs = getOrCreateYearArchiveSpreadsheet(folders.archive, yearStr);
+  var archTabName = (sheetName + "_" + yearStr + "_" + monthStr).slice(0, 95);
+  var numCols = Math.max(headers.length, sh.getLastColumn());
+  var dataValues = sh.getRange(2, 1, dataRowsCount, numCols).getValues();
+  var archSheet = getOrCreateSheet(archSs, archTabName, headers);
+  var startRow = Math.max(2, archSheet.getLastRow() + 1);
+  archSheet.getRange(startRow, 1, dataValues.length, dataValues[0].length).setValues(dataValues);
+
+  // Limpa somente as linhas arquivadas mantendo o cabeçalho intacto
+  sh.deleteRows(2, dataRowsCount);
+  return {
+    sheet: sheetName,
+    rotatedRows: dataRowsCount,
+    archiveSpreadsheetUrl: archSs.getUrl(),
+    archiveTab: archTabName,
+    skipped: false
+  };
+}
+
+function rotateAllHeavySheets(spreadsheet, folders, minRowsToRotate) {
+  var heavyDefs = [
+    {
+      name: "leadtest",
+      headers: ["Data / Hora", "ID Lead", "Landing Page (Título)", "ID Landing Page", "Nome", "WhatsApp", "E-mail", "Empresa", "Origem", "UTM Source", "UTM Medium", "UTM Campaign", "Respostas / Quiz", "Status"]
+    },
+    {
+      name: "Leads_LandingPages",
+      headers: ["Data / Hora", "ID Lead", "Landing Page (Título)", "ID Landing Page", "Nome", "WhatsApp", "E-mail", "Empresa", "Origem", "UTM Source", "UTM Medium", "UTM Campaign", "Respostas / Quiz", "Status"]
+    },
+    {
+      name: "Respostas_Gerais",
+      headers: ["Data / Hora", "ID Resposta", "Pesquisa (Nome)", "ID Pesquisa", "Nome Participante", "WhatsApp", "E-mail", "Empresa", "Score", "Temperatura", "Respostas Completas"]
+    }
+  ];
+  var results = [];
+  var totalRotated = 0;
+  for (var i = 0; i < heavyDefs.length; i++) {
+    var r = rotateSingleSheetIfOversized(spreadsheet, heavyDefs[i].name, heavyDefs[i].headers, minRowsToRotate, folders);
+    results.push(r);
+    totalRotated += (r.rotatedRows || 0);
+  }
+  return {
+    status: "success",
+    totalRotated: totalRotated,
+    results: results,
+    archiveFolderUrl: folders.archive ? folders.archive.getUrl() : "",
+    message: totalRotated > 0
+      ? totalRotated + " linha(s) arquivada(s) em SALEAD/Arquivo_Historico/ com sucesso!"
+      : "Nenhuma aba atingiu o limite para rotação."
   };
 }
 
@@ -3902,6 +4098,31 @@ function handleFastInboxIngest(action, payload) {
     var safeReq = reqId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
     var fileName = safeAction + "_" + new Date().getTime() + "_" + safeReq + ".json";
 
+    var isLpSaveAction = (action === "SAVE_LANDING_PAGE" || action === "UPSERT_LANDING_PAGE" || action === "SAVE_LP");
+    var rawFastLp = isLpSaveAction
+      ? (payload.landingPage || payload.page || payload.lp || (payload.data && (payload.data.landingPage || payload.data.page || payload.data)) || null)
+      : null;
+    var fastNormalizedLp = null;
+
+    if (isLpSaveAction && rawFastLp && typeof rawFastLp === "object") {
+      fastNormalizedLp = normalizeLandingPageModel(rawFastLp);
+      if (!fastNormalizedLp.id) fastNormalizedLp.id = "lp_" + new Date().getTime();
+      fastNormalizedLp.updatedAt = nowIso;
+      fastNormalizedLp.updated_at = nowIso;
+      if (!fastNormalizedLp.createdAt && !fastNormalizedLp.created_at) {
+        fastNormalizedLp.createdAt = nowIso;
+        fastNormalizedLp.created_at = nowIso;
+      }
+      // Grava JSON individual lossless + CacheService imediatamente (sem LockService!)
+      // para o link público abrir no celular em segundos enquanto a linha do Sheets sobe via Inbox.
+      try {
+        writeLpFileToDrive(folders.data, fastNormalizedLp);
+        putLpToCache(fastNormalizedLp.id, fastNormalizedLp, null, null);
+        if (fastNormalizedLp.slug) putLpToCache(fastNormalizedLp.slug, fastNormalizedLp, null, null);
+        if (fastNormalizedLp.previewToken) putLpToCache(fastNormalizedLp.previewToken, fastNormalizedLp, null, null);
+      } catch (eLpFast) {}
+    }
+
     var envelope = {
       requestId: reqId,
       action: action,
@@ -3910,7 +4131,8 @@ function handleFastInboxIngest(action, payload) {
       lead: payload.lead || (payload.data && payload.data.lead) || null,
       surveyResponse: payload.surveyResponse || payload.response || (payload.data && payload.data.surveyResponse) || null,
       booking: payload.booking || (payload.data && payload.data.booking) || null,
-      data: payload.data || null
+      landingPage: fastNormalizedLp,
+      data: isLpSaveAction ? null : (payload.data || null)
     };
 
     folders.inbox.createFile(fileName, JSON.stringify(envelope), MimeType.PLAIN_TEXT);
@@ -3924,8 +4146,15 @@ function handleFastInboxIngest(action, payload) {
       requestId: reqId,
       inboxFile: fileName,
       receivedAt: nowIso,
-      message: "Registro recebido com segurança na Caixa de Entrada (Inbox) sem fila!"
+      message: isLpSaveAction
+        ? "Landing Page salva imediatamente no Drive/Cache e enfileirada no Inbox para atualização automática do Google Sheets!"
+        : "Registro recebido com segurança na Caixa de Entrada (Inbox) sem fila!"
     };
+    if (fastNormalizedLp) {
+      responseObj.landingPage = fastNormalizedLp;
+      responseObj.lp = fastNormalizedLp;
+      responseObj.page = fastNormalizedLp;
+    }
     var respStr = JSON.stringify(responseObj);
     try { cache.put(idempKey, respStr, 21600); } catch (ePut) {}
     return ContentService.createTextOutput(respStr).setMimeType(ContentService.MimeType.JSON);
@@ -3973,6 +4202,7 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
 
   var dbObj = readDatabaseRootRaw(folders.data) || {};
   if (!Array.isArray(dbObj.leads)) dbObj.leads = [];
+  if (!Array.isArray(dbObj.landingPages)) dbObj.landingPages = [];
   if (!Array.isArray(dbObj.surveyResponses)) dbObj.surveyResponses = [];
   if (!Array.isArray(dbObj.agendaBookings)) dbObj.agendaBookings = [];
   if (!Array.isArray(dbObj.processedRequestIds)) dbObj.processedRequestIds = [];
@@ -3987,6 +4217,7 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
   var mainLeadRows = [];
   var surveyRows = [];
   var bookingRows = [];
+  var lpUpsertMap = {};
   var processedFiles = [];
   var skippedDuplicates = 0;
   var errorCount = 0;
@@ -4057,6 +4288,18 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
         var exBkIdx = dbObj.agendaBookings.findIndex(function(b) { return b && (b.id_agendamento === bkId || (bk.protocolo && b.protocolo === bk.protocolo)); });
         if (exBkIdx >= 0) dbObj.agendaBookings[exBkIdx] = Object.assign({}, dbObj.agendaBookings[exBkIdx], bk);
         else dbObj.agendaBookings.unshift(bk);
+      } else if ((act === "SAVE_LANDING_PAGE" || act === "UPSERT_LANDING_PAGE" || act === "SAVE_LP") && env.landingPage) {
+        var lpCand = normalizeLandingPageModel(env.landingPage);
+        if (!lpCand.id) lpCand.id = "lp_" + new Date().getTime();
+        var lpKey = String(lpCand.id || lpCand.slug || "").trim().toLowerCase();
+        if (lpKey) {
+          var prevCand = lpUpsertMap[lpKey];
+          var prevTs = prevCand ? new Date(prevCand.updatedAt || prevCand.updated_at || 0).getTime() : 0;
+          var curTs = new Date(lpCand.updatedAt || lpCand.updated_at || env.receivedAt || 0).getTime();
+          if (!prevCand || curTs >= prevTs) {
+            lpUpsertMap[lpKey] = lpCand;
+          }
+        }
       }
 
       if (reqId) {
@@ -4077,6 +4320,38 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
   appendRowsBatchFast(spreadsheet, "Respostas_Gerais", ["Data / Hora", "ID Resposta", "Pesquisa (Nome)", "ID Pesquisa", "Nome Participante", "WhatsApp", "E-mail", "Empresa", "Score", "Temperatura", "Respostas Completas"], surveyRows);
   appendRowsBatchFast(spreadsheet, "Agenda_Agendamentos", ["Data / Hora", "ID Agendamento", "Protocolo", "Evento", "Lead", "WhatsApp", "E-mail", "Data", "Início", "Fim", "Status", "Origem"], bookingRows);
 
+  // Consolida Landing Pages únicas do Inbox no Google Sheets + database.json + CacheService
+  var lpUpsertKeys = Object.keys(lpUpsertMap);
+  var lpUpsertsCount = 0;
+  for (var lk = 0; lk < lpUpsertKeys.length; lk++) {
+    var savedLp = lpUpsertMap[lpUpsertKeys[lk]];
+    try {
+      if (Array.isArray(dbObj.deletedLpIds)) {
+        dbObj.deletedLpIds = dbObj.deletedLpIds.filter(function(did) {
+          return String(did) !== String(savedLp.id) && (!savedLp.slug || String(did) !== String(savedLp.slug));
+        });
+      }
+      var exLpIdx = dbObj.landingPages.findIndex(function(p) {
+        return p && (p.id === savedLp.id || (savedLp.slug && p.slug === savedLp.slug));
+      });
+      if (exLpIdx !== -1) {
+        invalidateLpCache(dbObj.landingPages[exLpIdx]);
+        dbObj.landingPages[exLpIdx] = mergeSingleLandingPageCandidate(savedLp, dbObj.landingPages[exLpIdx]);
+        savedLp = dbObj.landingPages[exLpIdx];
+      } else {
+        dbObj.landingPages.unshift(savedLp);
+      }
+      dbObj.activePreviewPage = savedLp;
+      writeLpFileToDrive(folders.data, savedLp);
+      upsertSingleLandingPageInSheet(spreadsheet, savedLp);
+      var linkedSurveyBatch = (savedLp.surveyId && Array.isArray(dbObj.surveys)) ? findSurveyInDb(dbObj, savedLp.surveyId) : null;
+      putLpToCache(savedLp.id, savedLp, linkedSurveyBatch, dbObj.company || null);
+      if (savedLp.slug) putLpToCache(savedLp.slug, savedLp, linkedSurveyBatch, dbObj.company || null);
+      if (savedLp.previewToken) putLpToCache(savedLp.previewToken, savedLp, linkedSurveyBatch, dbObj.company || null);
+      lpUpsertsCount++;
+    } catch (eLpBatch) {}
+  }
+
   // Mantém janela móvel das últimas 1000 chaves de idempotência
   if (dbObj.processedRequestIds.length > 1000) {
     dbObj.processedRequestIds = dbObj.processedRequestIds.slice(dbObj.processedRequestIds.length - 1000);
@@ -4091,15 +4366,21 @@ function consolidateInboxBatchInternal(folders, spreadsheet, maxItems) {
     moveFileToFolderSafe(processedFiles[m], folders.processed, folders.inbox);
   }
 
+  // Rotação automática segura: se qualquer aba pesada atingir 50.000 linhas, arquiva em SALEAD/Arquivo_Historico/
+  try {
+    rotateAllHeavySheets(spreadsheet, folders, ARCHIVE_ROW_THRESHOLD);
+  } catch (eRot) {}
+
   var remainingInbox = countFilesInFolderFast(folders.inbox, 500);
   return {
     status: "success",
     processed: processedFiles.length - skippedDuplicates,
+    lpUpserts: lpUpsertsCount,
     skippedDuplicates: skippedDuplicates,
     errors: errorCount,
     remainingInbox: remainingInbox,
     revision: dbObj.revision,
-    message: "Lote consolidado com sucesso! " + (processedFiles.length - skippedDuplicates) + " registro(s) processado(s)."
+    message: "Lote consolidado com sucesso! " + (processedFiles.length - skippedDuplicates) + " registro(s) processado(s) (" + lpUpsertsCount + " LP(s))."
   };
 }
 

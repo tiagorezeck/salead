@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CanvasDraggableElement } from "./CanvasDraggableElement";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import type {
   Section,
   HeroSection,
@@ -365,7 +366,13 @@ export function InteractiveSectionCanvas({
                   if (file && file.type.startsWith("image/")) {
                     const reader = new FileReader();
                     reader.onload = () => {
-                      onUpdateSectionContent(s.id, { image: reader.result as string });
+                      const dataUrl = reader.result as string;
+                      onUpdateSectionContent(s.id, { image: dataUrl });
+                      void uploadImageWithDriveFallback(dataUrl, file.name || `canvas_${Date.now()}.jpg`, "LPs", file.type).then((up) => {
+                        if (up.storedInDrive && up.url) {
+                          onUpdateSectionContent(s.id, { image: up.url });
+                        }
+                      });
                     };
                     reader.readAsDataURL(file);
                   }

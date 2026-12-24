@@ -23,6 +23,8 @@ import {
   Upload,
 } from "lucide-react";
 import { FloatingImageElement, LandingPage } from "../types/landingPage";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
+import { toast } from "sonner";
 
 export const FLOATING_STICKER_PRESETS = [
   {
@@ -141,6 +143,12 @@ export const FloatingImagesManagerModal: React.FC<FloatingImagesManagerModalProp
           if (!customImageName) {
             setCustomImageName(file.name.replace(/\.[^/.]+$/, ""));
           }
+          void uploadImageWithDriveFallback(base64, file.name || `selo_${Date.now()}.png`, "LPs/Selos", file.type).then((up) => {
+            if (up.storedInDrive && up.url) {
+              setCustomImageUrl(up.url);
+              toast.success("Selo/imagem salvo em SALEAD/Midia/LPs/Selos!");
+            }
+          });
         }
       };
       reader.readAsDataURL(file);

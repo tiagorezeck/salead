@@ -544,12 +544,21 @@ function writeStoredSurveyResponses(resps: any[]) {
 // ============================================================================
 // GOOGLE SHEETS & DRIVE SERVER-SIDE BIDIRECTIONAL SYNC
 // ============================================================================
+function getDriveConfigCandidatesServer(): string[] {
+  const names = ["drive_config.json", "server-config.json"];
+  const paths: string[] = [];
+  if (process.env.VERCEL) {
+    for (const n of names) paths.push(path.join("/tmp", n));
+  }
+  for (const n of names) paths.push(path.join(process.cwd(), n));
+  return paths;
+}
+
 export function getDriveWebAppUrlServer(): string {
   const envUrl = process.env.GAS_WEBAPP_URL || process.env.VITE_GAS_WEBAPP_URL || "";
   if (envUrl) return normalizeGasUrl(envUrl);
-  for (const cfgName of ["drive_config.json", "server-config.json"]) {
+  for (const driveCfgPath of getDriveConfigCandidatesServer()) {
     try {
-      const driveCfgPath = path.join(process.cwd(), cfgName);
       if (fs.existsSync(driveCfgPath)) {
         const raw = JSON.parse(fs.readFileSync(driveCfgPath, "utf-8"));
         const url = raw.webappUrl || raw.WEBAPP_URL || "";
@@ -559,6 +568,218 @@ export function getDriveWebAppUrlServer(): string {
   }
   return normalizeGasUrl(GLOBAL_GAS_CONFIG.WEBAPP_URL);
 }
+
+export function getDriveApiTokenServer(): string {
+  const envTok = process.env.DRIVE_API_SECRET || process.env.GAS_API_TOKEN || "";
+  if (envTok) return String(envTok).trim();
+  for (const driveCfgPath of getDriveConfigCandidatesServer()) {
+    try {
+      if (fs.existsSync(driveCfgPath)) {
+        const raw = JSON.parse(fs.readFileSync(driveCfgPath, "utf-8"));
+        const tok = raw.apiToken || raw.API_TOKEN || "";
+        if (tok) return String(tok).trim();
+      }
+    } catch {}
+  }
+  return String(GLOBAL_GAS_CONFIG.API_TOKEN || "").trim();
+}
+
+// ============================================================================
+// FILA DE SAÍDA PERSISTENTE DO SERVIDOR (OUTBOX -> GAS INBOX v4.1)
+// Garante que LPs, Leads e Pesquisas nunca se percam mesmo se o Apps Script
+// estiver indisponível, ocupado (429) ou sem URL configurada no momento.
+// ============================================================================
+const GAS_OUTBOX_FILE = process.env.VERCEL
+  ? path.join("/tmp", "gas_outbox.json")
+  : path.join(process.cwd(), "data", "gas_outbox.json");
+
+interface ServerGasOutboxItem {
+  id: string;
+  action: string;
+  label: string;
+  payload: Record<string, any>;
+  attempts: number;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+let memoryGasOutbox: ServerGasOutboxItem[] | null = null;
+let outboxFlushing = false;
+let outboxTimerStarted = false;
+
+function readGasOutbox(): ServerGasOutboxItem[] {
+  if (memoryGasOutbox) return memoryGasOutbox;
+  try {
+    if (fs.existsSync(GAS_OUTBOX_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(GAS_OUTBOX_FILE, "utf-8"));
+      if (Array.isArray(parsed)) {
+        memoryGasOutbox = parsed;
+        return memoryGasOutbox;
+      }
+    }
+  } catch {}
+  memoryGasOutbox = [];
+  return memoryGasOutbox;
+}
+
+function writeGasOutbox(items: ServerGasOutboxItem[]): void {
+  const bounded = items.slice(0, 500);
+  memoryGasOutbox = bounded;
+  try {
+    const dir = path.dirname(GAS_OUTBOX_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(GAS_OUTBOX_FILE, JSON.stringify(bounded, null, 2), "utf-8");
+  } catch {}
+}
+
+function makeServerRequestId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function enqueueServerGasOutbox(
+  id: string,
+  action: string,
+  label: string,
+  payload: Record<string, any>,
+  lastError: string
+): void {
+  const items = readGasOutbox().filter((i) => i.id !== id);
+  const nowIso = new Date().toISOString();
+  items.unshift({
+    id,
+    action,
+    label,
+    payload: { ...payload, requestId: id, fastIngest: true },
+    attempts: 1,
+    lastError,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  writeGasOutbox(items);
+}
+
+async function postDirectToGasInbox(
+  webappUrl: string,
+  apiToken: string,
+  bodyObj: Record<string, any>,
+  timeoutMs = 12000
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const bodyWithToken = apiToken ? { ...bodyObj, apiToken } : bodyObj;
+    const res = await fetch(webappUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8",
+        ...(apiToken ? { Authorization: `Bearer ${apiToken}`, "x-api-token": apiToken } : {}),
+      },
+      body: JSON.stringify(bodyWithToken),
+      signal: controller.signal,
+      redirect: "follow",
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const text = await res.text().catch(() => "");
+    if (!text) return { ok: true };
+    if (text.trim().startsWith("<")) {
+      return { ok: false, error: "Resposta HTML do Apps Script (verifique permissão 'Qualquer pessoa')." };
+    }
+    try {
+      const json = JSON.parse(text);
+      if (json && (json.status === "busy" || json.status === "error" || json.status === "unauthorized")) {
+        return { ok: false, error: String(json.message || json.status) };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: true };
+    }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || "Falha de conexão com Google Apps Script") };
+  }
+}
+
+export async function sendPayloadToGasInboxWithOutbox(
+  action: string,
+  payload: Record<string, any>,
+  label: string,
+  explicitRequestId?: string,
+  timeoutMs = 12000
+): Promise<{ ok: boolean; queued: boolean; requestId: string }> {
+  const reqId = explicitRequestId || String(payload.requestId || makeServerRequestId(action.toLowerCase().slice(0, 8)));
+  const fullPayload = { ...payload, action, requestId: reqId, fastIngest: true };
+  const webappUrl = getDriveWebAppUrlServer();
+  const apiToken = getDriveApiTokenServer();
+
+  if (!webappUrl) {
+    enqueueServerGasOutbox(reqId, action, label, fullPayload, "URL do Apps Script não configurada no servidor.");
+    return { ok: false, queued: true, requestId: reqId };
+  }
+
+  const res = await postDirectToGasInbox(webappUrl, apiToken, fullPayload, timeoutMs);
+  if (res.ok) {
+    return { ok: true, queued: false, requestId: reqId };
+  }
+
+  enqueueServerGasOutbox(reqId, action, label, fullPayload, res.error || "Falha temporária.");
+  return { ok: false, queued: true, requestId: reqId };
+}
+
+export async function flushServerGasOutbox(): Promise<{ sent: number; failed: number; remaining: number }> {
+  if (outboxFlushing) {
+    return { sent: 0, failed: 0, remaining: readGasOutbox().length };
+  }
+  const webappUrl = getDriveWebAppUrlServer();
+  if (!webappUrl) {
+    return { sent: 0, failed: 0, remaining: readGasOutbox().length };
+  }
+  const apiToken = getDriveApiTokenServer();
+  const current = readGasOutbox();
+  if (current.length === 0) return { sent: 0, failed: 0, remaining: 0 };
+
+  outboxFlushing = true;
+  let sent = 0;
+  let failed = 0;
+  const remaining: ServerGasOutboxItem[] = [];
+
+  try {
+    // Envia dos mais antigos para os mais novos
+    const ordered = [...current].reverse();
+    for (const item of ordered) {
+      const res = await postDirectToGasInbox(webappUrl, apiToken, item.payload, 12000);
+      if (res.ok) {
+        sent += 1;
+      } else {
+        failed += 1;
+        remaining.unshift({
+          ...item,
+          attempts: item.attempts + 1,
+          lastError: res.error || "Falha temporária.",
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+    writeGasOutbox(remaining);
+    return { sent, failed, remaining: remaining.length };
+  } finally {
+    outboxFlushing = false;
+  }
+}
+
+function ensureServerOutboxAutoFlush(): void {
+  if (outboxTimerStarted) return;
+  outboxTimerStarted = true;
+  const timer = setInterval(() => {
+    if (readGasOutbox().length > 0 && getDriveWebAppUrlServer()) {
+      flushServerGasOutbox().catch(() => {});
+    }
+  }, 30000);
+  if (typeof (timer as any).unref === "function") {
+    (timer as any).unref();
+  }
+}
+ensureServerOutboxAutoFlush();
 
 let cloudDbCache: { data: any; fetchedAt: number } | null = null;
 let cloudDbInflight: Promise<any | null> | null = null;
@@ -971,76 +1192,54 @@ export function syncDriveDataToDisk(
 }
 
 export async function forwardLeadToGoogleSheetsServer(lead: any): Promise<boolean> {
-  const webappUrl = getDriveWebAppUrlServer();
-  if (!webappUrl) return false;
+  const reqId = lead.requestId || makeServerRequestId("lead");
+  const payload = {
+    action: "SUBMIT_LP_LEAD",
+    lead: {
+      id: lead.id,
+      landingPageId: lead.pageId || lead.landingPageId || "",
+      landingPageTitle: lead.pageTitle || lead.landingPage || "Landing Page",
+      name: lead.name || "",
+      whatsapp: lead.whatsapp || "",
+      email: lead.email || "",
+      company: lead.company || "",
+      source: lead.source || "Landing Page",
+      answers: lead.quizAnswers || lead.metadata?.answers || {},
+      utm: lead.utms || {},
+      score: lead.score || 85,
+      minScore: lead.minScore || "",
+      minQualification: lead.minQualification || null,
+      temperature: lead.temperature || "Quente",
+    },
+    isTest: Boolean(lead.isTest),
+  };
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-
-    const payload = {
-      action: "SUBMIT_LP_LEAD",
-      lead: {
-        id: lead.id,
-        landingPageId: lead.pageId || lead.landingPageId || "",
-        landingPageTitle: lead.pageTitle || lead.landingPage || "Landing Page",
-        name: lead.name || "",
-        whatsapp: lead.whatsapp || "",
-        email: lead.email || "",
-        company: lead.company || "",
-        source: lead.source || "Landing Page",
-        answers: lead.quizAnswers || lead.metadata?.answers || {},
-        utm: lead.utms || {},
-        score: lead.score || 85,
-        minScore: lead.minScore || "",
-        minQualification: lead.minQualification || null,
-        temperature: lead.temperature || "Quente",
-      },
-      isTest: Boolean(lead.isTest)
-    };
-
-    const res = await fetch(webappUrl, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-      redirect: "follow",
-    });
-    clearTimeout(timeout);
-    return res.ok;
-  } catch (err) {
-    console.warn("[Server Drive Sync] Aviso ao enviar lead para Google Sheets:", err);
-    return false;
-  }
+  const result = await sendPayloadToGasInboxWithOutbox(
+    "SUBMIT_LP_LEAD",
+    payload,
+    `Lead: ${lead.name || lead.email || lead.id || "Novo"}`,
+    reqId,
+    12000
+  );
+  return result.ok;
 }
 
 export async function forwardSurveyResponseToGoogleSheetsServer(responsePayload: any): Promise<boolean> {
-  const webappUrl = getDriveWebAppUrlServer();
-  if (!webappUrl) return false;
+  const reqId = responsePayload.requestId || makeServerRequestId("srv");
+  const payload = {
+    action: "SUBMIT_SURVEY_RESPONSE",
+    response: responsePayload,
+    isTest: Boolean(responsePayload.isTest),
+  };
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-
-    const payload = {
-      action: "SUBMIT_SURVEY_RESPONSE",
-      response: responsePayload,
-      isTest: Boolean(responsePayload.isTest)
-    };
-
-    const res = await fetch(webappUrl, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-      redirect: "follow",
-    });
-    clearTimeout(timeout);
-    return res.ok;
-  } catch (err) {
-    console.warn("[Server Drive Sync] Aviso ao enviar pesquisa para Google Sheets:", err);
-    return false;
-  }
+  const result = await sendPayloadToGasInboxWithOutbox(
+    "SUBMIT_SURVEY_RESPONSE",
+    payload,
+    `Pesquisa: ${responsePayload.surveyName || responsePayload.leadName || "Resposta"}`,
+    reqId,
+    12000
+  );
+  return result.ok;
 }
 
 // In-memory preview pages store & survey cache for zero-latency SWR public reads
@@ -1628,32 +1827,56 @@ cometLpRouter.post("/api/pages/preview", async (req, res) => {
       console.warn("Notice: server disk write failed in preview sync:", diskErr);
     }
 
-    // 3. Persiste atomicamente no Google Apps Script / Sheets apenas se não marcado com _skipGasSync
+    // 3. Persiste via Inbox v4.1 (com fila de saída persistente no servidor se offline/429/sem URL)
     const shouldSyncGas = !(rawPage._skipGasSync === true || req.body?._skipGasSync === true);
-    const webappUrl = getDriveWebAppUrlServer();
-    if (webappUrl && shouldSyncGas) {
-      try {
-        const controller = new AbortController();
-        const tId = setTimeout(() => controller.abort(), 9000);
-        await fetch(webappUrl, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "SAVE_LANDING_PAGE",
-            landingPage: page,
-          }),
-          redirect: "follow",
-          signal: controller.signal,
-        }).catch(() => {});
-        clearTimeout(tId);
-      } catch {}
+    let gasSyncStatus: "synced" | "queued" | "skipped" = "skipped";
+    if (shouldSyncGas) {
+      const outboxRes = await sendPayloadToGasInboxWithOutbox(
+        "SAVE_LANDING_PAGE",
+        { landingPage: page },
+        `LP: ${page.title || page.name || page.slug || page.id}`,
+        req.body?.requestId,
+        9000
+      );
+      gasSyncStatus = outboxRes.ok ? "synced" : "queued";
     }
 
-    return res.json({ success: true, id: page.id, previewToken: page.previewToken, heroModel: page.heroModel });
+    return res.json({
+      success: true,
+      id: page.id,
+      previewToken: page.previewToken,
+      heroModel: page.heroModel,
+      gasSyncStatus,
+    });
   } catch (err: any) {
     console.error("Error saving preview page:", err);
     return res.status(500).json({ error: "Failed to save preview page" });
   }
+});
+
+// Status & manual flush for the server-side GAS Inbox outbox
+cometLpRouter.get("/api/system/gas-outbox", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const items = readGasOutbox();
+  res.json({
+    success: true,
+    configured: Boolean(getDriveWebAppUrlServer()),
+    pending: items.length,
+    items: items.slice(0, 50).map((i) => ({
+      id: i.id,
+      action: i.action,
+      label: i.label,
+      attempts: i.attempts,
+      lastError: i.lastError,
+      createdAt: i.createdAt,
+      updatedAt: i.updatedAt,
+    })),
+  });
+});
+
+cometLpRouter.post("/api/system/gas-outbox/flush", async (_req, res) => {
+  const result = await flushServerGasOutbox();
+  res.json({ success: true, ...result });
 });
 
 // Retrieve preview page by Query string (id, pageId, token, slug)

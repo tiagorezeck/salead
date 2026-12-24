@@ -12,6 +12,7 @@ import {
   type BrandSizePreset,
 } from "@/lib/brand-store";
 import { BrandLogo } from "@/components/brand-logo";
+import { uploadImageWithDriveFallback } from "@/services/googleDriveDatabaseService";
 import {
   Upload,
   Sliders,
@@ -157,16 +158,25 @@ export function BrandLogoCustomizerModal() {
       const reader = new FileReader();
       reader.onload = (e) => {
         const dataUrl = e.target?.result as string;
-        if (type === "icon") {
-          store.setIconFile("", dataUrl, false);
-          toast.success("Ícone PNG (Modo Claro) carregado!");
-        } else if (type === "text") {
-          store.setTextFile("", dataUrl, false);
-          toast.success("Tipografia PNG (Modo Claro) carregada!");
-        } else {
-          store.setFullLogoFile("", dataUrl, false);
-          toast.success("Logo Completo PNG (Modo Claro) carregado!");
-        }
+        const applyLight = (url: string) => {
+          if (type === "icon") store.setIconFile("", url, false);
+          else if (type === "text") store.setTextFile("", url, false);
+          else store.setFullLogoFile("", url, false);
+        };
+        applyLight(dataUrl);
+        toast.success(
+          type === "icon"
+            ? "Ícone PNG (Modo Claro) carregado!"
+            : type === "text"
+              ? "Tipografia PNG (Modo Claro) carregada!"
+              : "Logo Completo PNG (Modo Claro) carregado!"
+        );
+        void uploadImageWithDriveFallback(dataUrl, file.name || `logo_light_${type}_${Date.now()}.png`, "Logos", file.type).then((up) => {
+          if (up.storedInDrive && up.url) {
+            applyLight(up.url);
+            toast.success("Logo salva em SALEAD/Midia/Logos!");
+          }
+        });
       };
       reader.readAsDataURL(file);
     }
@@ -195,16 +205,25 @@ export function BrandLogoCustomizerModal() {
       const reader = new FileReader();
       reader.onload = (e) => {
         const dataUrl = e.target?.result as string;
-        if (type === "icon") {
-          store.setDarkIconFile("", dataUrl, false);
-          toast.success("Ícone PNG (Modo Escuro) carregado!");
-        } else if (type === "text") {
-          store.setDarkTextFile("", dataUrl, false);
-          toast.success("Tipografia PNG (Modo Escuro) carregada!");
-        } else {
-          store.setDarkFullLogoFile("", dataUrl, false);
-          toast.success("Logo Completo PNG (Modo Escuro) carregado!");
-        }
+        const applyDark = (url: string) => {
+          if (type === "icon") store.setDarkIconFile("", url, false);
+          else if (type === "text") store.setDarkTextFile("", url, false);
+          else store.setDarkFullLogoFile("", url, false);
+        };
+        applyDark(dataUrl);
+        toast.success(
+          type === "icon"
+            ? "Ícone PNG (Modo Escuro) carregado!"
+            : type === "text"
+              ? "Tipografia PNG (Modo Escuro) carregada!"
+              : "Logo Completo PNG (Modo Escuro) carregado!"
+        );
+        void uploadImageWithDriveFallback(dataUrl, file.name || `logo_dark_${type}_${Date.now()}.png`, "Logos", file.type).then((up) => {
+          if (up.storedInDrive && up.url) {
+            applyDark(up.url);
+            toast.success("Logo salva em SALEAD/Midia/Logos!");
+          }
+        });
       };
       reader.readAsDataURL(file);
     }
